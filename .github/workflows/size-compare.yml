@@ -14,10 +14,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         ref:
           - a2b0d48b001b4ce3e9102f0800a816661014b3e3
-          - 619b6b8c
+          - 619b6b8c79b1213c81a2a2dda214515e6b8961e2
     env:
       PIO_ENV: gh_release_rc
     steps:
