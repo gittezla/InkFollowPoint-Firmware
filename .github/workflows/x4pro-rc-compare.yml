@@ -1,0 +1,60 @@
+name: X4 Pro RC compare build
+
+# Rebuilds the unchanged CrossPoint 2.1.0-rc+a2b0d48 for the X4 Pro only, exactly like
+# release_candidate.yml does, to compare it with the official file. Small artifact, kept 1 day.
+on:
+  push:
+    branches: [ci/x4pro-rc]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      PIO_ENV: x4pro-gh_release_rc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: a2b0d48b001b4ce3e9102f0800a816661014b3e3
+          submodules: recursive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: |
+          uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+          uv pip install --system -U "littlefs-python>=0.16.0" "fatfs-ng>=0.1.14" "pyyaml>=6.0.2" \
+            "rich-click>=1.8.6" "zopfli>=0.2.2" "intelhex>=2.3.0" "rich>=14.0.0" "urllib3<2" \
+            "cryptography>=45.0.3" "certifi>=2025.8.3" "ecdsa>=0.19.1" "bitstring>=4.3.1" \
+            "reedsolo>=1.5.3,<1.8" "esp-idf-size>=2.0.0" "esp-coredump>=1.14.0"
+
+      - name: Pin pioarduino core inside the platform penv
+        run: |
+          set -euo pipefail
+          pio pkg install -e "$PIO_ENV"
+          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
+
+      - name: Build
+        run: CROSSPOINT_RC_HASH=a2b0d48 pio run -e "$PIO_ENV" -j1
+
+      - name: Checksums
+        run: sha256sum .pio/build/$PIO_ENV/firmware.bin .pio/build/$PIO_ENV/bootloader.bin .pio/build/$PIO_ENV/partitions.bin
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: x4pro-rc-a2b0d48
+          retention-days: 1
+          path: |
+            .pio/build/${{ env.PIO_ENV }}/firmware.bin
+            .pio/build/${{ env.PIO_ENV }}/bootloader.bin
+            .pio/build/${{ env.PIO_ENV }}/partitions.bin
