@@ -1,0 +1,11 @@
+{
+  "name": "FollowAlong",
+  "version": "0.1.0",
+  "description": "InkFollowPoint follow mode: the book's sentence time table and the Bluetooth link to the phone that plays the audiobook.",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include"
+  },
+  "frameworks": "*",
+  "platforms": "*"
+}

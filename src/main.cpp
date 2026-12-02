@@ -55,6 +55,9 @@
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
 #include "util/Timezones.h"
+#if INKFOLLOWPOINT
+#include <FollowLink.h>
+#endif
 
 #if CROSSPOINT_VECTOR_FONTS
 // Rendering (incl. FreeType TTF rasterization) runs on the Arduino loop task.
@@ -303,14 +306,29 @@ bool deliver(const bleturner::Action action) {
   return false;
 }
 
+#if INKFOLLOWPOINT
+// InkFollowPoint follow mode owns the stack until its worker has released it. Both page turner start paths ask
+// one of these first (the reader's start yieldForRadio, every start fileTransferActive), so neither can begin
+// the stack under it; the page turner tries again on a later pass.
+bool yieldForRadio() { return !follow::radioBusy(); }
+bool fileTransferActive() { return follow::radioBusy(); }
+#else
 bool yieldForRadio() { return true; }        // the reader keeps no parser alive between pages
 bool fileTransferActive() { return false; }  // file transfer is a screen of its own: the radio is off there
+#endif
 void restartIntoBook() { silentRestartToReader(); }
 
 // The radio needs a steady clock while it is up or changing state.
 void holdFullSpeed(const bool hold) {
   holdsCpu.store(hold);
   if (hold) powerManager.setPowerSaving(false);
+}
+
+bool radioNeedsFullSpeed() {
+#if INKFOLLOWPOINT
+  if (follow::radioBusy()) return true;
+#endif
+  return holdsCpu.load();
 }
 
 void log(const bool error, const char* format, va_list args) {
@@ -456,10 +474,17 @@ static bool joinWifiForSleep(const bool showPopup) {
 // drain (at-least-once). The caller's WiFi shutdown tears the radio down
 // either way. Deferrable events already queued (reader.exit) ride along in
 // the same drain.
-static void deliverSleepPluginEvents(const bool allowNetwork) {
+static void deliverSleepPluginEvents(bool allowNetwork) {
   // Activity-owned state must be queued before sleep.enter and before this
   // same-sleep drain. The hook is idempotent with ordinary activity teardown.
   activityManager.prepareForSleep();
+#if INKFOLLOWPOINT
+  // The reader stopped follow mode in prepareForSleep and waited for its radio; Wi-Fi only once it is released.
+  if (follow::radioBusy()) {
+    LOG_ERR("SLP", "Follow mode Bluetooth still closing; deferring sleep-event delivery");
+    allowNetwork = false;
+  }
+#endif
 
   // Sleeping straight out of a book is the common flow, but the reader's own
   // reader.exit only fires later, inside goToSleep() — after this drain. Carry
@@ -604,7 +629,11 @@ void enterDeepSleep(bool fromTimeout = false) {
     Storage.remove(SLEEP_FRAME_FILE);
   }
 
+#if INKFOLLOWPOINT
+  syncBookOnSleep(bluetoothStopped && !follow::radioBusy());
+#else
   syncBookOnSleep(bluetoothStopped);
+#endif
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
@@ -1205,7 +1234,7 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS && !pageturner::holdsCpu.load()) {
+    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS && !pageturner::radioNeedsFullSpeed()) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
       // Sleep in short slices and wake the poll as soon as a button contact closes.

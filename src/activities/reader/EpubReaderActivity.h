@@ -20,6 +20,9 @@
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
+#if INKFOLLOWPOINT
+#include "FollowMode.h"
+#endif
 
 class EpubReaderActivity final : public ReaderActivity {
 #ifdef BOARD_HAS_PSRAM
@@ -249,6 +252,19 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string loadProtectionError;
 
   bool loadBook() override;
+#if INKFOLLOWPOINT
+  FollowMode follow;
+  bool followAvailable = false;  // the book carries an InkFollowPoint time table
+  bool showFollowMessage = false;
+  StrId followMessage = StrId::STR_FOLLOW_OFF;
+  unsigned long followMessageTime = 0UL;
+  void onExit() override;
+  void toggleFollow();
+  void followTick();
+  void followJump(const FollowMode::Target& target);
+#endif
+  bool canFollowBook() const;
+  bool followIsOn() const;
   bool handleLoadFailure() override;
   // Wi-Fi join + SNTP for a loan whose date could not be verified, then a
   // clean re-open of the book.
@@ -277,6 +293,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void onReturnFromEndOfBook() override;
 
   bool skipLoopDelay() override;
+  bool preventAutoSleep() override;
 
   ScreenshotInfo getScreenshotInfo() const override;
   CrossPointPosition getCurrentPosition() const;

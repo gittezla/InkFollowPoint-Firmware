@@ -303,6 +303,9 @@ bool EpubReaderActivity::loadBook() {
   });
 
   epub->setupCacheDir();
+#if INKFOLLOWPOINT
+  followAvailable = FollowMode::bookHasTable(*epub);
+#endif
 
   bool progressLoaded = false;
   HalFile f;
@@ -383,22 +386,22 @@ void EpubReaderActivity::openReaderMenu() {
   const ChapterPosition position = chapterPosition();
   const int bookProgressPercent = bookPercentFor(position);
 
-  startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
-                             renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
-                             !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
-                         [this](const ActivityResult& result) {
-                           const auto& menu = std::get<MenuResult>(result.data);
+  auto menuActivity = std::make_unique<EpubReaderMenuActivity>(
+      renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages, bookProgressPercent,
+      SETTINGS.orientation, !currentPageFootnotes.empty(), !cachedBookmarks.empty(), CLIPPINGS.hasClippings(),
+      selectedMenuAction, canFollowBook(), followIsOn());
+  startActivityForResult(std::move(menuActivity), [this](const ActivityResult& result) {
+    const auto& menu = std::get<MenuResult>(result.data);
 
-                           if (SETTINGS.orientation != menu.orientation) {
-                             applyOrientation(menu.orientation);
-                           }
+    if (SETTINGS.orientation != menu.orientation) {
+      applyOrientation(menu.orientation);
+    }
 
-                           toggleAutoPageTurn(menu.pageTurnOption);
-                           if (!result.isCancelled) {
-                             onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
-                           }
-                         });
+    toggleAutoPageTurn(menu.pageTurnOption);
+    if (!result.isCancelled) {
+      onReaderMenuConfirm(static_cast<EpubReaderMenuActivity::MenuAction>(menu.action));
+    }
+  });
 }
 
 // Runs on the render task, under its lock, right before every chapter build. The page turner's
@@ -880,6 +883,10 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
+
+#if INKFOLLOWPOINT
+  followTick();
+#endif
 
   int selectionX = 0;
   int selectionY = 0;
@@ -1387,6 +1394,12 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       launchKOReaderSync();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::FOLLOW_AUDIO: {
+#if INKFOLLOWPOINT
+      toggleFollow();
+#endif
+      break;
+    }
     case EpubReaderMenuActivity::MenuAction::BOOKMARKS: {
       startActivityForResult(
           std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath()),
@@ -1428,6 +1441,12 @@ unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
 
 bool EpubReaderActivity::launchKOReaderSync() {
   flushReaderSession();
+#if INKFOLLOWPOINT
+  // The sync joins Wi-Fi, which must not start beside the Bluetooth stack. If the radio is still not released
+  // after the wait (a phone that stalls mid-connect), the sync goes ahead anyway: the stack is closing, and
+  // refusing would only leave the user without a sync.
+  if (!follow.stop(FollowMode::FULL_STOP_MS)) LOG_ERR("FLW", "Bluetooth still closing; KOReader sync goes ahead");
+#endif
 
   // Without a KOReader server the sync activity only brings the device online
   // and drains that outbox; a failed join exits back to the reader with the
@@ -1834,9 +1853,12 @@ void EpubReaderActivity::renderBook() {
         const int target = pendingPageJump.has_value() ? *pendingPageJump : (nextPageNumber < 0 ? 0 : nextPageNumber);
         const bool anchorJump = !pendingAnchor.empty();
 
+        // An explicit offset jump (progress sync, follow mode) is covered only when the partial reaches the offset;
+        // its page target is only a fallback.
         if (section->isPartial() &&
-            (anchorJump ? section->getPageForAnchor(pendingAnchor).has_value()
-                        : target + PARTIAL_REBUILD_START_MARGIN < static_cast<int>(section->pageCount))) {
+            (anchorJump           ? section->getPageForAnchor(pendingAnchor).has_value()
+             : explicitOffsetJump ? section->getPageForVisibleTextOffset(*pendingOffsetJump).has_value()
+                                  : target + PARTIAL_REBUILD_START_MARGIN < static_cast<int>(section->pageCount))) {
           LOG_DBG("ERS", "Partial covers target %d of %d; deferring extension build", target, section->pageCount);
         } else {
           const size_t spineBytes =
@@ -2080,6 +2102,12 @@ void EpubReaderActivity::renderBook() {
   if (showDictionaryMessage) {
     GUI.drawPopup(renderer, tr(STR_DICT_NO_DICT_SET));
   }
+
+#if INKFOLLOWPOINT
+  if (showFollowMessage) {
+    GUI.drawPopup(renderer, I18N.get(followMessage));
+  }
+#endif
 
   // Glyphs of a damaged .cpfont draw as blanks; say why, once per loaded font.
   if (SdCardFont::takeCorruptGlyphNotice()) {
@@ -3267,7 +3295,7 @@ void EpubReaderActivity::applyReaderTextSettings() {
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
   EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                         CLIPPINGS.hasClippings());
+                                         CLIPPINGS.hasClippings(), canFollowBook());
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;
@@ -3292,6 +3320,10 @@ std::string EpubReaderActivity::moreRowValue(int row) const {
       return (autoTurnOption == 0 || autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
                  ? std::string(tr(STR_STATE_OFF))
                  : std::to_string(PAGE_TURN_RATES[autoTurnOption]);
+#if INKFOLLOWPOINT
+    case MA::FOLLOW_AUDIO:
+      return std::string(follow.active() ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+#endif
     default:
       return "";
   }
@@ -3341,6 +3373,12 @@ void EpubReaderActivity::activateMoreRow(int row) {
         renderOverlay();
         pushOverlayRefresh();
       }
+      return;
+    case MA::FOLLOW_AUDIO:
+#if INKFOLLOWPOINT
+      closeOverlayToPage();
+      toggleFollow();
+#endif
       return;
     case MA::NIGHT_MODE:
       SETTINGS.screenInverted = SETTINGS.screenInverted == 0 ? 1 : 0;
@@ -3499,6 +3537,9 @@ void EpubReaderActivity::restoreSavedPosition() {
 
 void EpubReaderActivity::prepareForSleep() {
   ReaderActivity::prepareForSleep();
+#if INKFOLLOWPOINT
+  follow.stop(FollowMode::FULL_STOP_MS);  // sleep and the plugin events' Wi-Fi need the radio released
+#endif
   if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;
   // Sync On Sleep runs after this activity is gone, so hand over the position now.
   // ActivityManager already holds the render lock here; taking it again would deadlock.
@@ -3656,3 +3697,105 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   }
   return localPos;
 }
+
+bool EpubReaderActivity::canFollowBook() const {
+#if INKFOLLOWPOINT
+  return followAvailable;
+#else
+  return false;
+#endif
+}
+
+bool EpubReaderActivity::followIsOn() const {
+#if INKFOLLOWPOINT
+  return follow.active();
+#else
+  return false;
+#endif
+}
+
+bool EpubReaderActivity::preventAutoSleep() {
+#if INKFOLLOWPOINT
+  return follow.keepAwake();
+#else
+  return false;
+#endif
+}
+
+#if INKFOLLOWPOINT
+void EpubReaderActivity::onExit() {
+  follow.stop(FollowMode::QUICK_STOP_MS);  // the link task finishes releasing the radio in the background
+  ReaderActivity::onExit();
+}
+
+void EpubReaderActivity::toggleFollow() {
+  if (follow.active()) {
+    follow.stop(FollowMode::QUICK_STOP_MS);
+  } else if (epub) {
+    follow.start(*epub);
+  }
+}
+
+namespace {
+StrId followNoteText(const FollowMode::Note note) {
+  switch (note) {
+    case FollowMode::Note::Waiting:
+      return StrId::STR_FOLLOW_WAITING;
+    case FollowMode::Note::Connected:
+      return StrId::STR_FOLLOW_CONNECTED;
+    case FollowMode::Note::OtherBook:
+      return StrId::STR_FOLLOW_OTHER_BOOK;
+    case FollowMode::Note::PageTurnerOn:
+      return StrId::STR_FOLLOW_TURNER_ON;
+    case FollowMode::Note::Failed:
+      return StrId::STR_FOLLOW_FAILED;
+    case FollowMode::Note::Stopped:
+    case FollowMode::Note::None:
+      break;
+  }
+  return StrId::STR_FOLLOW_OFF;
+}
+}  // namespace
+
+void EpubReaderActivity::followTick() {
+  FollowMode::Target target;
+  const bool moved = follow.poll(target);
+
+  const FollowMode::Note note = follow.takeNote();
+  if (note != FollowMode::Note::None) {
+    followMessage = followNoteText(note);
+    followMessageTime = millis();
+    showFollowMessage = true;
+    requestUpdate();
+  } else if (showFollowMessage && millis() - followMessageTime >= ReaderUtils::BOOKMARK_MESSAGE_DURATION_MS) {
+    showFollowMessage = false;
+    requestUpdate();
+  }
+
+  if (moved) followJump(target);
+}
+
+void EpubReaderActivity::followJump(const FollowMode::Target& target) {
+  if (!epub || target.spineIndex >= epub->getSpineItemsCount()) return;
+  // Same path as a progress sync (applyProgressChange): the page whose visible text range holds the offset, or the
+  // chapter reloaded with a pending offset jump that the build resolves.
+  RenderLock lock;
+  const auto page = section && currentSpineIndex == target.spineIndex
+                        ? section->getPageForVisibleTextOffset(target.textOffset)
+                        : std::nullopt;
+  if (page) {
+    if (*page == section->currentPage) return;
+    clearDeferredReposition();
+    section->currentPage = *page;
+  } else {
+    // Not laid out yet: reload with the offset as the target, which the build runs up to. In the same chapter the
+    // current page stays the fallback.
+    clearDeferredReposition();
+    nextPageNumber = section && currentSpineIndex == target.spineIndex ? section->currentPage : 0;
+    currentSpineIndex = target.spineIndex;
+    pendingOffsetJump = target.textOffset;
+    section.reset();
+  }
+  requestUpdate();
+}
+#endif
