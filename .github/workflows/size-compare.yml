@@ -1,10 +1,11 @@
-name: X4 Pro RC compare build
+name: Size compare without follow mode
 
-# Rebuilds the unchanged CrossPoint 2.1.0-rc+a2b0d48 for the X4 Pro only, exactly like
-# release_candidate.yml does, to compare it with the official file. Small artifact, kept 1 day.
+# Builds one device env that does not enable INKFOLLOWPOINT (the C3 release candidate env) at the
+# upstream base and at the follow-mode commit, to prove the shared changes compile and cost nothing
+# there. Prints sizes only; no artifacts.
 on:
   push:
-    branches: [ci/x4pro-rc]
+    branches: [ci/size-compare]
 
 permissions:
   contents: read
@@ -12,13 +13,19 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        ref:
+          - a2b0d48b001b4ce3e9102f0800a816661014b3e3
+          - 619b6b8c
     env:
-      PIO_ENV: x4pro-gh_release_rc
+      PIO_ENV: gh_release_rc
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: a2b0d48b001b4ce3e9102f0800a816661014b3e3
+          ref: ${{ matrix.ref }}
           submodules: recursive
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
@@ -45,16 +52,11 @@ jobs:
           uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
 
       - name: Build
-        run: CROSSPOINT_RC_HASH=a2b0d48 pio run -e "$PIO_ENV" -j1
+        run: CROSSPOINT_RC_HASH=a2b0d48 pio run -e "$PIO_ENV" -j1 2>&1 | tee build.log
 
-      - name: Checksums
-        run: sha256sum .pio/build/$PIO_ENV/firmware.bin .pio/build/$PIO_ENV/bootloader.bin .pio/build/$PIO_ENV/partitions.bin
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: x4pro-rc-a2b0d48
-          retention-days: 1
-          path: |
-            .pio/build/${{ env.PIO_ENV }}/firmware.bin
-            .pio/build/${{ env.PIO_ENV }}/bootloader.bin
-            .pio/build/${{ env.PIO_ENV }}/partitions.bin
+      - name: Size
+        run: |
+          echo "ref ${{ matrix.ref }}"
+          grep -E "RAM:|Flash:" build.log
+          stat -c "firmware.bin %s bytes" .pio/build/$PIO_ENV/firmware.bin
+          grep -cE "warning:.*(Follow|EpubReader|main\.cpp)" build.log || true
