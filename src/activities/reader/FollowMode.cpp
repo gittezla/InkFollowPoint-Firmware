@@ -8,6 +8,7 @@
 #include <FollowLink.h>
 #include <HalMemory.h>
 #include <HalPowerManager.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <Txt.h>
 
@@ -51,6 +52,7 @@ bool FollowMode::bookHasTable(const Epub& epub) {
 
 bool FollowMode::start(const Epub& epub) {
   if (isActive) return true;
+  report();  // of the session before, if it is still owed
   if (pageTurnerWantsRadio()) {
     pendingNote = Note::PageTurnerOn;
     return false;
@@ -94,17 +96,26 @@ bool FollowMode::start(const Epub& epub) {
   startedAtMs = lastMessageMs;
   batteryAtStart = powerManager.getBatteryPercentage();
   pendingNote = Note::Waiting;
-  // Figures for sizing: read them on the serial log.
+  // Figures for sizing: in the log, and at the end of the session in REPORT_PATH if that file exists.
+  tableBytes = static_cast<uint32_t>(table.bytes());
+  tableSentences = table.sentences();
+  internalFreeAtStart = static_cast<uint32_t>(HalMemory::getInternalHeap().freeBytes);
+  psramFreeAtStart = static_cast<uint32_t>(HalMemory::getPsramHeap().freeBytes);
+  prepareCount = 0;
+  preparePages = 0;
+  prepareLongestMs = 0;
   LOG_INF("FLW", "Follow mode on: table %u bytes, %u sentences; RAM free %u internal, %u PSRAM; battery %u%%",
-          static_cast<unsigned>(table.bytes()), static_cast<unsigned>(table.sentences()),
-          static_cast<unsigned>(HalMemory::getInternalHeap().freeBytes),
-          static_cast<unsigned>(HalMemory::getPsramHeap().freeBytes), batteryAtStart);
+          static_cast<unsigned>(tableBytes), static_cast<unsigned>(tableSentences),
+          static_cast<unsigned>(internalFreeAtStart), static_cast<unsigned>(psramFreeAtStart), batteryAtStart);
   return true;
 }
 
 void FollowMode::end(const Note note) {
-  LOG_INF("FLW", "Follow mode ran %u min; battery %u%% -> %u%%", static_cast<unsigned>((millis() - startedAtMs) / 60000),
-          batteryAtStart, powerManager.getBatteryPercentage());
+  endedAtMs = millis();
+  batteryAtEnd = powerManager.getBatteryPercentage();
+  reportDue = true;
+  LOG_INF("FLW", "Follow mode ran %u min; battery %u%% -> %u%%", static_cast<unsigned>((endedAtMs - startedAtMs) / 60000),
+          batteryAtStart, batteryAtEnd);
   isActive = false;
   haveState = false;
   table.clear();
@@ -118,7 +129,44 @@ bool FollowMode::stop(const uint32_t waitMs) {
     end(Note::Stopped);
     LOG_INF("FLW", "Follow mode off");
   }
-  return link().stop(waitMs);
+  const bool released = link().stop(waitMs);
+  // With the radio released the link task's figures are final. After the long wait nothing may follow (sleep):
+  // write what is known. Otherwise poll(), the next start or the destructor writes the report.
+  if (released || waitMs >= FULL_STOP_MS) report();
+  return released;
+}
+
+void FollowMode::notePrepared(const uint16_t pages, const uint32_t tookMs) {
+  ++prepareCount;
+  preparePages += pages;
+  if (tookMs > prepareLongestMs) prepareLongestMs = tookMs;
+}
+
+void FollowMode::report() {
+  if (!reportDue) return;
+  reportDue = false;
+  if (!Storage.exists(REPORT_PATH)) return;  // the listener did not ask for figures
+  HalFile file = Storage.open(REPORT_PATH, O_WRONLY | O_APPEND);
+  if (!file) return;
+  const follow::LinkFigures f = link().figures();
+  file.printf("InkFollowPoint " CROSSPOINT_VERSION ": follow session of %u min\r\n",
+              static_cast<unsigned>((endedAtMs - startedAtMs) / 60000));
+  file.printf("  time table: %u bytes, %u sentences\r\n", static_cast<unsigned>(tableBytes),
+              static_cast<unsigned>(tableSentences));
+  file.printf("  free memory at start: %u bytes internal, %u bytes PSRAM\r\n", static_cast<unsigned>(internalFreeAtStart),
+              static_cast<unsigned>(psramFreeAtStart));
+  if (f.heapBefore != 0) {
+    file.printf("  Bluetooth: took %d bytes of internal memory, largest free block then %u bytes\r\n",
+                static_cast<int>(f.heapBefore) - static_cast<int>(f.heapUp), static_cast<unsigned>(f.largestBlockUp));
+  } else {
+    file.printf("  Bluetooth: did not start\r\n");
+  }
+  file.printf("  link task stack: %u of %u bytes never used%s\r\n", static_cast<unsigned>(f.stackUnused),
+              static_cast<unsigned>(f.stackSize), f.stackFinal ? "" : " (so far; the task was still closing)");
+  file.printf("  next chapter laid out ahead: %u times, %u pages, longest %u ms\r\n", prepareCount, preparePages,
+              static_cast<unsigned>(prepareLongestMs));
+  file.printf("  battery: %u%% -> %u%%\r\n\r\n", batteryAtStart, batteryAtEnd);
+  file.close();
 }
 
 // While this book plays, a message comes every 5 s, so one test covers playing and the time after a pause. It
@@ -132,7 +180,10 @@ FollowMode::Note FollowMode::takeNote() {
 }
 
 bool FollowMode::poll(Target& out) {
-  if (!isActive) return false;
+  if (!isActive) {
+    if (reportDue && !follow::radioBusy()) report();  // the link task has ended: its figures are final
+    return false;
+  }
   const uint32_t now = millis();
   if (SETTINGS.ble.enabled) {  // the page turner was switched on: it waits until the stack is released
     link().stop(0);

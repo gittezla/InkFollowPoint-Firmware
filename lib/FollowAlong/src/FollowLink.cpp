@@ -16,8 +16,8 @@ constexpr uint32_t CONNECT_TIMEOUT_MS = 3000;
 constexpr uint32_t RELEASE_WAIT_MS = 10000;  // a NimBLE disconnect takes up to the supervision timeout
 constexpr uint32_t AVOID_MS = 8000;          // a phone with another book is passed over this long: a few scans
 constexpr uint32_t POLL_MS = 100;
-// Connect, service discovery and logging run on it. Not measured on hardware yet: the task logs how much of it
-// was never used when it ends.
+// Connect, service discovery and logging run on it. Not measured on hardware yet: the task notes how much of it
+// was never used, for the log and for follow mode's session report.
 constexpr uint32_t TASK_STACK = 8192;
 // Heap the stack needs on the ESP32-S3, measured for the page turner (lib/BlePageTurner/src/RadioPolicy.h,
 // kS3Profile): about 46.5 KB plus one allocator page, and a largest free block of 24 KB left before and after
@@ -119,6 +119,19 @@ bool Link::takeNew(PlayState& out) {
   return wasFresh;
 }
 
+void Link::noteStack() { stackUnused = static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)); }
+
+LinkFigures Link::figures() const {
+  LinkFigures f;
+  f.heapBefore = heapBefore.load();
+  f.heapUp = heapUp.load();
+  f.largestBlockUp = largestBlockUp.load();
+  f.stackUnused = stackUnused.load();
+  f.stackSize = TASK_STACK;
+  f.stackFinal = stackFinal.load();
+  return f;
+}
+
 bool Link::start() {
   if (running.load()) {
     LOG_ERR("FLW", "Link still shutting down");
@@ -132,6 +145,11 @@ bool Link::start() {
   xSemaphoreTake(finished, 0);  // drop a signal a finished worker left behind
   stopRequested = false;
   gaveUp = false;
+  heapBefore = 0;
+  heapUp = 0;
+  largestBlockUp = 0;
+  stackUnused = 0;
+  stackFinal = false;
   portENTER_CRITICAL(&stateLock);
   fresh = false;
   portEXIT_CRITICAL(&stateLock);
@@ -207,6 +225,7 @@ bool Link::session(NimBLEClient* client) {
         onMessage(value.data(), value.size());
       }
       LOG_INF("FLW", "Connected to %s", phone.toString().c_str());
+      noteStack();  // connect and service discovery are behind it
       hopRequested = false;  // a request left over from the last phone
       linkState = static_cast<uint8_t>(State::Connected);
       while (!stopRequested.load() && !peerGone.load() && client->isConnected() && !hopRequested.load()) {
@@ -240,9 +259,13 @@ void Link::run() {
     LOG_ERR("FLW", "NimBLE init failed");
     gaveUp = true;
   } else {
-    const auto heapUp = HalMemory::getInternalHeap();
+    const auto heapNow = HalMemory::getInternalHeap();
     LOG_INF("FLW", "Bluetooth up: internal RAM %u -> %u free, largest block %u", static_cast<unsigned>(freeBefore),
-            static_cast<unsigned>(heapUp.freeBytes), static_cast<unsigned>(heapUp.largestBlockBytes));
+            static_cast<unsigned>(heapNow.freeBytes), static_cast<unsigned>(heapNow.largestBlockBytes));
+    heapBefore = static_cast<uint32_t>(freeBefore);
+    heapUp = static_cast<uint32_t>(heapNow.freeBytes);
+    largestBlockUp = static_cast<uint32_t>(heapNow.largestBlockBytes);
+    noteStack();
     NimBLEClient* client = nullptr;
     if (!heapAllows(0, "after starting Bluetooth")) {
       gaveUp = true;
@@ -274,8 +297,10 @@ void Link::run() {
     }
   }
   linkState = static_cast<uint8_t>(State::Off);
+  noteStack();
+  stackFinal = true;
   LOG_INF("FLW", "Bluetooth released; %u of %u bytes of the link task's stack were never used",
-          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)), static_cast<unsigned>(TASK_STACK));
+          static_cast<unsigned>(stackUnused.load()), static_cast<unsigned>(TASK_STACK));
   xSemaphoreGive(finished);
   running = false;
   busy = false;

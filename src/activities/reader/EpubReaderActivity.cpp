@@ -3993,6 +3993,7 @@ bool EpubReaderActivity::followPrepareTick() {
     }
   }  // the destructor keeps the pages laid out so far as a partial section file
   if (complete || pages >= 2) followPrepareTries = MAX_TRIES;
+  follow.notePrepared(pages, static_cast<uint32_t>(millis() - startMs));
   LOG_INF("FLW", "Next chapter (spine %d) laid out ahead: %u pages%s in %lu ms", next, pages,
           complete ? ", all of it" : "", millis() - startMs);
   if (renderer.frameBufferLoanCount() != loansBefore) {

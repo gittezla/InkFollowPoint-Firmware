@@ -23,6 +23,16 @@ inline constexpr const char* STATE_UUID = "6e770002-b24d-478c-b179-a619d9e01d94"
 // Wi-Fi wait for it, and the CPU stays at full speed.
 bool radioBusy();
 
+// Figures for sizing, kept by the worker for follow mode's session report. Zero while not known.
+struct LinkFigures {
+  uint32_t heapBefore = 0;      // internal RAM free before the Bluetooth stack came up
+  uint32_t heapUp = 0;          // the same with the stack up
+  uint32_t largestBlockUp = 0;  // largest free block with the stack up
+  uint32_t stackUnused = 0;     // bytes of the worker's stack never used, at its last look
+  uint32_t stackSize = 0;
+  bool stackFinal = false;      // the worker has ended: stackUnused covers the whole session
+};
+
 // Owns the NimBLE stack while follow mode is on: scans for the phone's service, connects, subscribes to the
 // state characteristic and reconnects after a drop. A worker task does all radio work; start() and stop() only
 // signal it. The worker refuses to bring the stack up on a heap that cannot hold it (same limits as the page
@@ -49,6 +59,8 @@ class Link {
   // The connected phone plays another book: drop it and look for another phone, passing this one over for a few
   // seconds. With no other phone around the same one is taken again. Only acts while Connected.
   void tryAnother() { hopRequested = true; }
+  // Of the session started last. The stack figure is final once stop() has returned true.
+  LinkFigures figures() const;
 
   void onMessage(const uint8_t* data, size_t length);  // called from the NimBLE host task
   void onPeerGone() { peerGone = true; }               // called from the NimBLE host task
@@ -57,6 +69,7 @@ class Link {
   static void taskMain(void* arg);
   void run();
   bool session(NimBLEClient* client);  // scan, connect, follow, reconnect; false when a link would not close
+  void noteStack();                    // on the worker: how much of its stack was never used so far
 
   TaskHandle_t task = nullptr;
   SemaphoreHandle_t finished = nullptr;
@@ -65,6 +78,11 @@ class Link {
   std::atomic<bool> gaveUp{false};
   std::atomic<bool> peerGone{false};
   std::atomic<bool> hopRequested{false};
+  std::atomic<uint32_t> heapBefore{0};
+  std::atomic<uint32_t> heapUp{0};
+  std::atomic<uint32_t> largestBlockUp{0};
+  std::atomic<uint32_t> stackUnused{0};
+  std::atomic<bool> stackFinal{false};
   std::atomic<uint8_t> linkState{static_cast<uint8_t>(State::Off)};
   portMUX_TYPE stateLock = portMUX_INITIALIZER_UNLOCKED;
   PlayState latest{};
