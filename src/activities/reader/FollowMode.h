@@ -11,14 +11,16 @@
 class Epub;
 
 // InkFollowPoint follow mode for one open book: loads the book's sentence time table, listens to the phone that
-// plays the audiobook and reports where the spoken sentence is. Never active after a restart.
+// plays the audiobook and reports where in the text the narration is. Never active after a restart.
 class FollowMode {
  public:
   enum class Note : uint8_t { None, Waiting, Connected, OtherBook, PageTurnerOn, Stopped, Failed };
 
   struct Target {
     int spineIndex = -1;
-    uint32_t textOffset = 0;  // visible text offset of the sentence in that spine item
+    // Visible text offset in that spine item where the narration is now: inside the spoken sentence, estimated
+    // from the time into it, so a sentence that runs over a page break turns the page when the voice gets there.
+    uint32_t textOffset = 0;
   };
 
   // How long stop() waits for the radio to be released: briefly when the reader goes on, longer before sleep or
@@ -34,7 +36,9 @@ class FollowMode {
   bool stop(uint32_t waitMs);
   bool active() const { return isActive; }
 
-  // Call from the reader loop. True when the spoken sentence changed; out names where it is.
+  // Call from the reader loop. True while the place of the narration is known; out names it. False while there is
+  // nothing to show: no message yet, another book, before a track's first sentence, or playback the reader can no
+  // longer vouch for (link down, or no message for several heartbeats).
   bool poll(Target& out);
   // Playing, or heard from the phone recently: the reader must not fall asleep under the listener.
   bool keepAwake() const;
@@ -51,8 +55,7 @@ class FollowMode {
   bool haveState = false;
   bool wasConnected = false;
   bool otherBookNoted = false;
-  bool playing = false;  // the phone plays this book and the link is up
-  int lastSentence = -1;
+  bool playing = false;        // the phone plays this book, the link is up and its messages keep coming
   uint32_t lastMessageMs = 0;  // last message about this book: another book playing keeps nothing awake
   Note pendingNote = Note::None;
 };

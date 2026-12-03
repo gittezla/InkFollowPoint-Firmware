@@ -258,6 +258,13 @@ class EpubReaderActivity final : public ReaderActivity {
   bool showFollowMessage = false;
   StrId followMessage = StrId::STR_FOLLOW_OFF;
   unsigned long followMessageTime = 0UL;
+  unsigned long followLastPollMs = 0UL;
+  // The text range of the page follow mode last put up: while the narration stays inside it, nothing is looked up.
+  // Valid for followRangeSection only (a reload or a new layout makes a new Section).
+  const Section* followRangeSection = nullptr;
+  uint32_t followRangeStart = 0;
+  uint32_t followRangeEnd = 0;
+  unsigned long followRecheckAtMs = 0UL;  // 0: no recheck; else look again then (page end not known yet)
   void onExit() override;
   void toggleFollow();
   void followTick();

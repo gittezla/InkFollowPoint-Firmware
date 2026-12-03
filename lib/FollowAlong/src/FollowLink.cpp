@@ -17,7 +17,7 @@ constexpr uint32_t RETRY_PAUSE_MS = 2000;
 constexpr uint32_t CONNECT_TIMEOUT_MS = 3000;
 constexpr uint32_t RELEASE_WAIT_MS = 10000;  // a NimBLE disconnect takes up to the supervision timeout
 constexpr uint32_t POLL_MS = 100;
-constexpr uint32_t TASK_STACK = 6144;
+constexpr uint32_t TASK_STACK = 8192;  // connect, service discovery and logging run on it; not measured on hardware
 // Heap the stack needs on the ESP32-S3, measured for the page turner (lib/BlePageTurner/src/RadioPolicy.h,
 // kS3Profile): about 46.5 KB plus one allocator page, and a largest free block of 24 KB left before and after
 // the start so page builds still get their buffers. Copied because RadioPolicy.h is private to that library.
@@ -263,7 +263,12 @@ void Link::run() {
       if (!closed || !waitReleased(client)) LOG_ERR("FLW", "Phone link did not close; NimBLE may keep its client slot");
       NimBLEDevice::deleteClient(client);
     }
-    NimBLEDevice::deinit(true);
+    // A deinit that did not complete leaves the stack up; the page turner's own start would then find and clear
+    // it, but try here first.
+    for (int attempt = 0; attempt < 3 && !NimBLEDevice::deinit(true); ++attempt) {
+      LOG_ERR("FLW", "NimBLE deinit failed, trying again");
+      vTaskDelay(pdMS_TO_TICKS(POLL_MS * 5));
+    }
   }
   linkState = static_cast<uint8_t>(State::Off);
   LOG_INF("FLW", "Bluetooth released");

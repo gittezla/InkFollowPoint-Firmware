@@ -3758,44 +3758,79 @@ StrId followNoteText(const FollowMode::Note note) {
 }  // namespace
 
 void EpubReaderActivity::followTick() {
+  // A few times a second is plenty for speech, and keeps the lookups below off the fast loop.
+  constexpr unsigned long FOLLOW_POLL_MS = 150;
+  const unsigned long now = millis();
+  if (now - followLastPollMs < FOLLOW_POLL_MS) return;
+  followLastPollMs = now;
+
   FollowMode::Target target;
-  const bool moved = follow.poll(target);
+  const bool placeKnown = follow.poll(target);
 
   const FollowMode::Note note = follow.takeNote();
   if (note != FollowMode::Note::None) {
     followMessage = followNoteText(note);
-    followMessageTime = millis();
+    followMessageTime = now;
     showFollowMessage = true;
     requestUpdate();
-  } else if (showFollowMessage && millis() - followMessageTime >= ReaderUtils::BOOKMARK_MESSAGE_DURATION_MS) {
+  } else if (showFollowMessage && now - followMessageTime >= ReaderUtils::BOOKMARK_MESSAGE_DURATION_MS) {
     showFollowMessage = false;
     requestUpdate();
   }
 
-  if (moved) followJump(target);
+  if (placeKnown) followJump(target);
 }
 
+// Puts up the page that holds the narration's place. Same means as a progress sync (applyProgressChange): the
+// page whose visible text range holds the offset, or the chapter reloaded with a pending offset jump that the
+// build runs up to.
 void EpubReaderActivity::followJump(const FollowMode::Target& target) {
-  if (!epub || target.spineIndex >= epub->getSpineItemsCount()) return;
-  // Same path as a progress sync (applyProgressChange): the page whose visible text range holds the offset, or the
-  // chapter reloaded with a pending offset jump that the build resolves.
-  RenderLock lock;
-  const auto page = section && currentSpineIndex == target.spineIndex
-                        ? section->getPageForVisibleTextOffset(target.textOffset)
-                        : std::nullopt;
-  if (page) {
-    if (*page == section->currentPage) return;
+  // Small steps back come from the timing of the phone's messages, not from the listener: they turn no page.
+  constexpr uint32_t BACK_TOLERANCE_CHARS = 40;
+  // While the end of the shown page is not laid out yet, look again this often.
+  constexpr unsigned long OPEN_END_RECHECK_MS = 2000;
+
+  if (!epub || target.spineIndex < 0 || target.spineIndex >= epub->getSpineItemsCount()) return;
+  // Never waits for a render or a chapter build: the next tick tries again.
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+  // A reload asked for earlier is not shown yet: the render task resolves its offset first.
+  if (pendingOffsetJump.has_value()) return;
+  const bool sameChapter = currentSpineIndex == target.spineIndex;
+  if (!section && currentSpineIndex < epub->getSpineItemsCount()) return;  // a chapter is on its way to the screen
+
+  const unsigned long now = millis();
+  if (sameChapter && section && followRangeSection == section.get() &&
+      target.textOffset + BACK_TOLERANCE_CHARS >= followRangeStart && target.textOffset < followRangeEnd &&
+      (followRecheckAtMs == 0 || static_cast<long>(now - followRecheckAtMs) < 0)) {
+    return;  // still on the page follow mode put up
+  }
+
+  const auto page = sameChapter && section ? section->getPageForVisibleTextOffset(target.textOffset) : std::nullopt;
+  if (!page) {
+    // Another chapter, or text this chapter has not laid out yet: reload with the offset as the target. In the
+    // same chapter the current page stays the fallback.
     clearDeferredReposition();
-    section->currentPage = *page;
-  } else {
-    // Not laid out yet: reload with the offset as the target, which the build runs up to. In the same chapter the
-    // current page stays the fallback.
-    clearDeferredReposition();
-    nextPageNumber = section && currentSpineIndex == target.spineIndex ? section->currentPage : 0;
+    nextPageNumber = sameChapter && section ? section->currentPage : 0;
     currentSpineIndex = target.spineIndex;
     pendingOffsetJump = target.textOffset;
     section.reset();
+    followRangeSection = nullptr;
+    requestUpdate();
+    return;
   }
+
+  const auto pageStart = section->getVisibleTextOffsetForPage(*page);
+  const auto nextStart = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(*page + 1));
+  followRangeSection = section.get();
+  followRangeStart = pageStart.value_or(target.textOffset);
+  // No next page: the chapter's last one (the range stays open until the chapter changes), or the layout has not
+  // got further yet (then look again soon).
+  followRangeEnd = nextStart ? *nextStart : UINT32_MAX;
+  followRecheckAtMs = !nextStart && (section->isPartial() || section->isBuilding()) ? now + OPEN_END_RECHECK_MS : 0;
+  if (*page == section->currentPage) return;
+  clearDeferredReposition();
+  section->currentPage = *page;
   requestUpdate();
 }
 #endif

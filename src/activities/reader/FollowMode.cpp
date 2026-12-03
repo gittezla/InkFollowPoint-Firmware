@@ -22,6 +22,11 @@ follow::Link& link() {
 constexpr uint32_t SILENCE_STOP_MS = 10UL * 60 * 1000;
 // After the last message while paused, the reader may sleep again on its usual timeout.
 constexpr uint32_t PAUSED_AWAKE_MS = 2UL * 60 * 1000;
+// The phone sends every 5 s while playing. Four missed messages: playback is no longer vouched for (a lost
+// "paused" message, the player gone), so the reader stops advancing on its own clock.
+constexpr uint32_t STALE_PLAYING_MS = 20UL * 1000;
+// The page is asked for this much ahead of the voice: the message's way here and the e-ink refresh take time.
+constexpr uint32_t TURN_LEAD_MS = 500;
 
 bool pageTurnerWantsRadio() {
   const bleturner::Status st = bleturner::status();
@@ -64,7 +69,6 @@ bool FollowMode::start(const Epub& epub) {
   isActive = true;
   wasConnected = false;
   otherBookNoted = false;
-  lastSentence = -1;
   playing = false;
   haveState = false;
   state = follow::PlayState{};
@@ -126,8 +130,10 @@ bool FollowMode::poll(Target& out) {
     stop(0);
     return false;
   }
-  // A dropped link counts as paused: no page turns from the reader's own clock, and the reader may sleep again.
-  playing = connected && sameBook && state.playing;
+  // A dropped link or missing heartbeats count as paused: no page turns from the reader's own clock, and the
+  // reader may sleep again.
+  const bool vouched = connected && haveState && now - state.receivedAtMs < STALE_PLAYING_MS;
+  playing = sameBook && state.playing && vouched;
   if (!haveState) return false;
   if (!sameBook) {
     if (!otherBookNoted) pendingNote = Note::OtherBook;
@@ -135,14 +141,22 @@ bool FollowMode::poll(Target& out) {
     return false;
   }
   otherBookNoted = false;
-  if (!connected && state.playing) return false;
+  if (state.playing && !vouched) return false;
 
-  const int index = table.find(state.trackKey, state.positionAt(now));
-  if (index < 0 || index == lastSentence) return false;
-  lastSentence = index;
+  // Paused: the reported position stands. Playing: advanced by the reader's clock, a little ahead of the voice.
+  const uint32_t position = state.playing ? state.positionAt(now) + TURN_LEAD_MS : state.positionMs;
+  const int index = table.find(state.trackKey, position);
+  if (index < 0) return false;
   const follow::TimeTable::Sentence s = table.sentence(index);
   out.spineIndex = s.chapter < spineOfChapter.size() ? spineOfChapter[s.chapter] : -1;
   out.textOffset = s.textStart;
+  // Inside the sentence the text is taken as spoken evenly; in a pause after it the place is the sentence's end.
+  // The lookup above guarantees position >= s.startMs.
+  if (s.endMs > s.startMs && s.textEnd > s.textStart) {
+    const uint32_t length = s.endMs - s.startMs;
+    const uint32_t into = position - s.startMs < length ? position - s.startMs : length;
+    out.textOffset += static_cast<uint32_t>(static_cast<uint64_t>(into) * (s.textEnd - s.textStart) / length);
+  }
   return out.spineIndex >= 0;
 }
 
