@@ -1,0 +1,32 @@
+name: Follow offsets host test
+
+# Runs the firmware's real chapter parser over the converter's golden chapter: both must count text alike.
+on:
+  push:
+    branches: [ci/hosttest]
+
+permissions:
+  contents: read
+
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: inkfollowpoint
+          submodules: recursive
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev
+      - name: Configure
+        run: cmake -S test -B build/test -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build/test --target FollowOffsetsTest ChapterHtmlSlimParserTest 2>&1 | grep -v "warning\|note:\|^ \|In \(file\|function\|member\|static\|constructor\|lambda\)\|inlined from\|^\s*[0-9]* |\|^\s*|" 
+      - name: Tested commit
+        run: git log -1 --format=%H
+      - name: Follow offsets test
+        run: build/test/follow_offsets/FollowOffsetsTest
+      - name: Chapter parser tests still pass
+        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest --gtest_brief=1
