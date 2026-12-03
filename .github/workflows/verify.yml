@@ -1,6 +1,7 @@
 name: Verify follow mode
 
-# Runs the chapter parser host test (converter and firmware must count text alike) and builds the X4 Pro
+# Runs the host tests (chapter parser: converter and firmware must count text alike; time table and message:
+# valid and broken input under the sanitizers) and builds the X4 Pro
 # firmware of one commit with the same steps as release_candidate.yml. Small artifact, kept 1 day.
 on:
   push:
@@ -10,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  REF: 015dbe50e489f3a650fa48d4c020b7b136a139f0
+  REF: 307b28cfc26d41125ab6a928f1eae56b641113ac
 
 jobs:
   host-test:
@@ -26,10 +27,12 @@ jobs:
           sudo apt-get install -y cmake ninja-build zlib1g-dev
       - name: Configure
         run: cmake -S test -B build/test -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - name: Build the chapter parser test
-        run: cmake --build build/test --target FollowOffsetsTest ChapterHtmlSlimParserTest
+      - name: Build the host tests
+        run: cmake --build build/test --target FollowOffsetsTest FollowTableTest ChapterHtmlSlimParserTest
       - name: Follow offsets test
         run: build/test/follow_offsets/FollowOffsetsTest
+      - name: Time table and message test
+        run: build/test/follow_table/FollowTableTest
       - name: All chapter parser tests
         run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest --gtest_brief=1
 
