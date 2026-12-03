@@ -69,7 +69,6 @@ bool FollowMode::start(const Epub& epub) {
   isActive = true;
   wasConnected = false;
   otherBookNoted = false;
-  playing = false;
   haveState = false;
   state = follow::PlayState{};
   lastMessageMs = millis();
@@ -80,7 +79,6 @@ bool FollowMode::start(const Epub& epub) {
 
 void FollowMode::end(const Note note) {
   isActive = false;
-  playing = false;
   haveState = false;
   table.clear();
   spineOfChapter.clear();
@@ -96,7 +94,9 @@ bool FollowMode::stop(const uint32_t waitMs) {
   return link().stop(waitMs);
 }
 
-bool FollowMode::keepAwake() const { return isActive && (playing || millis() - lastMessageMs < PAUSED_AWAKE_MS); }
+// While this book plays, a message comes every 5 s, so one test covers playing and the time after a pause. It
+// needs no state that only poll() keeps fresh: poll() does not run under the reader's toolbar.
+bool FollowMode::keepAwake() const { return isActive && millis() - lastMessageMs < PAUSED_AWAKE_MS; }
 
 FollowMode::Note FollowMode::takeNote() {
   const Note note = pendingNote;
@@ -130,10 +130,8 @@ bool FollowMode::poll(Target& out) {
     stop(0);
     return false;
   }
-  // A dropped link or missing heartbeats count as paused: no page turns from the reader's own clock, and the
-  // reader may sleep again.
+  // A dropped link or missing heartbeats count as paused: no page turns from the reader's own clock.
   const bool vouched = connected && haveState && now - state.receivedAtMs < STALE_PLAYING_MS;
-  playing = sameBook && state.playing && vouched;
   if (!haveState) return false;
   if (!sameBook) {
     if (!otherBookNoted) pendingNote = Note::OtherBook;

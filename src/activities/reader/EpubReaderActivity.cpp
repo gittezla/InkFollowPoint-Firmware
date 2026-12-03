@@ -3789,6 +3789,8 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   constexpr uint32_t BACK_TOLERANCE_CHARS = 40;
   // While the end of the shown page is not laid out yet, look again this often.
   constexpr unsigned long OPEN_END_RECHECK_MS = 2000;
+  // At most one chapter reload in this time.
+  constexpr unsigned long RELOAD_PAUSE_MS = 3000;
 
   if (!epub || target.spineIndex < 0 || target.spineIndex >= epub->getSpineItemsCount()) return;
   // Never waits for a render or a chapter build: the next tick tries again.
@@ -3809,7 +3811,11 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   const auto page = sameChapter && section ? section->getPageForVisibleTextOffset(target.textOffset) : std::nullopt;
   if (!page) {
     // Another chapter, or text this chapter has not laid out yet: reload with the offset as the target. In the
-    // same chapter the current page stays the fallback.
+    // same chapter the current page stays the fallback. A reload that did not find the place (a damaged cache, a
+    // table that does not fit the text) is not repeated at once: the screen would never rest.
+    if (followReloaded && now - followReloadMs < RELOAD_PAUSE_MS) return;
+    followReloaded = true;
+    followReloadMs = now;
     clearDeferredReposition();
     nextPageNumber = sameChapter && section ? section->currentPage : 0;
     currentSpineIndex = target.spineIndex;

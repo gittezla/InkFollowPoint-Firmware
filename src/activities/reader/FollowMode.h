@@ -40,7 +40,8 @@ class FollowMode {
   // nothing to show: no message yet, another book, before a track's first sentence, or playback the reader can no
   // longer vouch for (link down, or no message for several heartbeats).
   bool poll(Target& out);
-  // Playing, or heard from the phone recently: the reader must not fall asleep under the listener.
+  // Heard about this book from the phone in the last two minutes (while it plays, every 5 s): the reader must
+  // not fall asleep under the listener.
   bool keepAwake() const;
   // One-shot status for a short popup; Note::None when nothing new happened.
   Note takeNote();
@@ -55,7 +56,6 @@ class FollowMode {
   bool haveState = false;
   bool wasConnected = false;
   bool otherBookNoted = false;
-  bool playing = false;        // the phone plays this book, the link is up and its messages keep coming
   uint32_t lastMessageMs = 0;  // last message about this book: another book playing keeps nothing awake
   Note pendingNote = Note::None;
 };

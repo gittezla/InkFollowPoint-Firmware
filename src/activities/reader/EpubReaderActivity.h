@@ -265,6 +265,8 @@ class EpubReaderActivity final : public ReaderActivity {
   uint32_t followRangeStart = 0;
   uint32_t followRangeEnd = 0;
   unsigned long followRecheckAtMs = 0UL;  // 0: no recheck; else look again then (page end not known yet)
+  unsigned long followReloadMs = 0UL;     // when follow mode last reloaded a chapter
+  bool followReloaded = false;
   void onExit() override;
   void toggleFollow();
   void followTick();
