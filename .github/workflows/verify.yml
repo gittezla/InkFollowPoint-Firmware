@@ -1,0 +1,73 @@
+name: Verify follow mode
+
+# Runs the chapter parser host test (converter and firmware must count text alike) and builds the X4 Pro
+# firmware of one commit with the same steps as release_candidate.yml. Small artifact, kept 1 day.
+on:
+  push:
+    branches: [ci/verify]
+
+permissions:
+  contents: read
+
+env:
+  REF: e1adb7bacbb3fc865663cb46367bc93f6d9ce96b
+
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REF }}
+          submodules: recursive
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev
+      - name: Configure
+        run: cmake -S test -B build/test -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build the chapter parser test
+        run: cmake --build build/test --target ChapterHtmlSlimParserTest
+      - name: Follow offsets test
+        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest --gtest_filter='*FollowOffsetsMatchConverter*'
+      - name: All chapter parser tests
+        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest
+
+  firmware:
+    runs-on: ubuntu-latest
+    env:
+      PIO_ENV: x4pro-gh_release_rc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REF }}
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+      - name: Install PlatformIO Core
+        run: |
+          uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+          uv pip install --system -U "littlefs-python>=0.16.0" "fatfs-ng>=0.1.14" "pyyaml>=6.0.2" \
+            "rich-click>=1.8.6" "zopfli>=0.2.2" "intelhex>=2.3.0" "rich>=14.0.0" "urllib3<2" \
+            "cryptography>=45.0.3" "certifi>=2025.8.3" "ecdsa>=0.19.1" "bitstring>=4.3.1" \
+            "reedsolo>=1.5.3,<1.8" "esp-idf-size>=2.0.0" "esp-coredump>=1.14.0"
+      - name: Pin pioarduino core inside the platform penv
+        run: |
+          set -euo pipefail
+          pio pkg install -e "$PIO_ENV"
+          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
+      - name: Build
+        run: CROSSPOINT_RC_HASH=ifp-a2b0d48 pio run -e "$PIO_ENV" -j1
+      - name: Checksums
+        run: sha256sum .pio/build/$PIO_ENV/firmware.bin
+      - uses: actions/upload-artifact@v6
+        with:
+          name: inkfollowpoint-x4pro
+          retention-days: 1
+          path: .pio/build/${{ env.PIO_ENV }}/firmware.bin
