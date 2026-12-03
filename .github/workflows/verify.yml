@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  REF: 4ec9790d9327da4090311c2e765e62870761d056
+  REF: 015dbe50e489f3a650fa48d4c020b7b136a139f0
 
 jobs:
   host-test:
