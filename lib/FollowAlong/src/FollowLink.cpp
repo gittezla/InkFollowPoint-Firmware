@@ -104,6 +104,9 @@ bool decodeState(const uint8_t* data, const size_t length, PlayState& out) {
   if (!data || length < STATE_SIZE || data[0] != PROTOCOL_VERSION) return false;
   out.playing = (data[1] & 0x01) != 0;
   out.seeked = (data[1] & 0x02) != 0;
+  const uint8_t style = (data[1] >> 2) & 0x07;
+  out.markStyle = style <= static_cast<uint8_t>(MarkStyle::Off) ? static_cast<MarkStyle>(style) : MarkStyle::Underline;
+  out.shortMark = (data[1] & 0x20) != 0;
   out.bookId = le32(data + 2);
   out.trackKey = le16(data + 6);
   out.positionMs = le32(data + 8);

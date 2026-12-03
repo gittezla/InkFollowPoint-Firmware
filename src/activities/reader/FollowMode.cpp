@@ -27,6 +27,8 @@ constexpr uint32_t PAUSED_AWAKE_MS = 2UL * 60 * 1000;
 constexpr uint32_t STALE_PLAYING_MS = 20UL * 1000;
 // The page is asked for this much ahead of the voice: the message's way here and the e-ink refresh take time.
 constexpr uint32_t TURN_LEAD_MS = 500;
+// Length of the short mark in characters of text: about six English words with their spaces.
+constexpr uint32_t SHORT_MARK_CHARS = 36;
 
 bool pageTurnerWantsRadio() {
   const bleturner::Status st = bleturner::status();
@@ -148,14 +150,28 @@ bool FollowMode::poll(Target& out) {
   const follow::TimeTable::Sentence s = table.sentence(index);
   out.spineIndex = s.chapter < spineOfChapter.size() ? spineOfChapter[s.chapter] : -1;
   out.textOffset = s.textStart;
-  out.sentenceStart = s.textStart;
-  out.sentenceEnd = s.textEnd;
   // Inside the sentence the text is taken as spoken evenly; in a pause after it the place is the sentence's end.
   // The lookup above guarantees position >= s.startMs.
-  if (s.endMs > s.startMs && s.textEnd > s.textStart) {
+  const uint32_t textLength = s.textEnd > s.textStart ? s.textEnd - s.textStart : 0;
+  if (s.endMs > s.startMs && textLength > 0) {
     const uint32_t length = s.endMs - s.startMs;
     const uint32_t into = position - s.startMs < length ? position - s.startMs : length;
-    out.textOffset += static_cast<uint32_t>(static_cast<uint64_t>(into) * (s.textEnd - s.textStart) / length);
+    out.textOffset += static_cast<uint32_t>(static_cast<uint64_t>(into) * textLength / length);
+  }
+
+  out.markStyle = state.markStyle;
+  out.markStart = s.textStart;
+  out.markEnd = s.textEnd;
+  if (state.markStyle == follow::MarkStyle::Off) {
+    out.markStart = out.markEnd = 0;
+  } else if (state.shortMark && textLength >= SHORT_MARK_CHARS * 3 / 2) {
+    // The sentence in equal stretches of about SHORT_MARK_CHARS; the one the estimated place lies in is marked.
+    // The time table has times for sentences only, so inside a long sentence the mark can be a few words off.
+    const uint32_t stretches = (textLength + SHORT_MARK_CHARS / 2) / SHORT_MARK_CHARS;
+    const uint32_t into = out.textOffset - s.textStart;
+    const uint32_t stretch = into < textLength ? into * stretches / textLength : stretches - 1;
+    out.markStart = s.textStart + static_cast<uint32_t>(static_cast<uint64_t>(textLength) * stretch / stretches);
+    out.markEnd = s.textStart + static_cast<uint32_t>(static_cast<uint64_t>(textLength) * (stretch + 1) / stretches);
   }
   return out.spineIndex >= 0;
 }

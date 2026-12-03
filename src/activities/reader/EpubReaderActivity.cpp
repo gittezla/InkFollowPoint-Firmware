@@ -2294,10 +2294,14 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 
   [[maybe_unused]] const bool drewClippingHighlights =
       drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+#if INKFOLLOWPOINT
+  // The follow mark goes into the B/W page only, like the status bar: the gray passes add text smoothing and
+  // leave the rest as it is. A gray background under the text, lines over it.
+  drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, /*underText=*/true);
+#endif
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
 #if INKFOLLOWPOINT
-  // In the B/W page only, like the status bar: the gray passes add text smoothing and leave black as it is.
-  drawFollowUnderline(*page, fontId, orientedMarginTop, orientedMarginLeft);
+  drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, /*underText=*/false);
 #endif
   renderStatusBar();
   const auto tBwRender = millis();
@@ -3797,24 +3801,30 @@ void EpubReaderActivity::followTick() {
 
   if (placeKnown) {
     followJump(target);
-  } else if (!follow.active() && followSentenceSpine >= 0) {
+  } else if (!follow.active() && followMarkSpine >= 0) {
     // Follow mode ended: forget the sentence. Its line goes with the render of the closing message.
     RenderLock lock(RenderLock::Mode::Try);
-    if (lock.ownsLock()) followSentenceSpine = -1;
+    if (lock.ownsLock()) followMarkSpine = -1;
   }
 }
 
-void EpubReaderActivity::setFollowSentence(const FollowMode::Target& target) {
-  followSentenceSpine = target.spineIndex;
-  followSentenceStart = target.sentenceStart;
-  followSentenceEnd = target.sentenceEnd;
+void EpubReaderActivity::setFollowMark(const FollowMode::Target& target) {
+  followMarkSpine = target.spineIndex;
+  followMarkStart = target.markStart;
+  followMarkEnd = target.markEnd;
+  followMarkStyle = target.markStyle;
   followUnderlineMs = millis();
+}
+
+bool EpubReaderActivity::followMarkIs(const FollowMode::Target& target) const {
+  return followMarkSpine == target.spineIndex && followMarkStart == target.markStart &&
+         followMarkEnd == target.markEnd && followMarkStyle == target.markStyle;
 }
 
 // Puts up the page that holds the narration's place, and on that page moves the underline to the spoken sentence.
 // The page: same means as a progress sync (applyProgressChange), the page whose visible text range holds the
 // offset, or the chapter reloaded with a pending offset jump that the build runs up to. The underline: an ordinary
-// render of the same page, drawn by drawFollowUnderline().
+// render of the same page, drawn by drawFollowMark().
 void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   // Sentences that follow each other faster than the panel refreshes share a line move.
   constexpr unsigned long UNDERLINE_PAUSE_MS = 1000;
@@ -3844,13 +3854,12 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
     // turned to another page by hand (that page has nothing to underline), and not on a page with pictures: its
     // repaint takes a base refresh and a gray pass, too slow and too restless for every sentence. Such a page
     // shows no line at all.
-    const bool sameSentence = followSentenceSpine == target.spineIndex && followSentenceStart == target.sentenceStart &&
-                              followSentenceEnd == target.sentenceEnd;
-    if (sameSentence || followPageHasImages || section->currentPage != followRangePage ||
+    const bool sameMark = followMarkIs(target);
+    if (sameMark || followPageHasImages || section->currentPage != followRangePage ||
         now - followUnderlineMs < UNDERLINE_PAUSE_MS) {
       return;
     }
-    setFollowSentence(target);
+    setFollowMark(target);
     followUnderlineOnly = true;
     requestUpdate();
     return;
@@ -3870,7 +3879,7 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
     pendingOffsetJump = target.textOffset;
     section.reset();
     followRangeSection = nullptr;
-    setFollowSentence(target);
+    setFollowMark(target);
     requestUpdate();
     return;
   }
@@ -3885,10 +3894,9 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   followRecheckAtMs = !nextStart && (section->isPartial() || section->isBuilding()) ? now + OPEN_END_RECHECK_MS : 0;
   followRangePage = *page;
   const bool pageShown = *page == section->currentPage;
-  const bool sameSentence = followSentenceSpine == target.spineIndex && followSentenceStart == target.sentenceStart &&
-                            followSentenceEnd == target.sentenceEnd;
-  if (pageShown && (sameSentence || followPageHasImages)) return;
-  setFollowSentence(target);
+  const bool sameMark = followMarkIs(target);
+  if (pageShown && (sameMark || followPageHasImages)) return;
+  setFollowMark(target);
   if (pageShown) {
     followUnderlineOnly = true;  // the page stands, only the line moves
   } else {
@@ -3898,15 +3906,22 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   requestUpdate();
 }
 
-// Underlines the spoken sentence on the page being rendered: every word whose place in the chapter's visible text
-// lies inside the sentence, one line per text line. The same word geometry as the clipping highlights.
-void EpubReaderActivity::drawFollowUnderline(const Page& page, const int fontId, const int orientedMarginTop,
-                                             const int orientedMarginLeft) const {
+// Marks the spoken text on the page being rendered, in the style the listener chose in the companion app: every
+// word that starts inside the marked range, one mark per text line. The same word geometry as the clipping
+// highlights. underText is the pass before the page's text is drawn: the gray background belongs there, the lines
+// of the other styles go over the text afterwards.
+void EpubReaderActivity::drawFollowMark(const Page& page, const int fontId, const int orientedMarginTop,
+                                        const int orientedMarginLeft, const bool underText) const {
+  using follow::MarkStyle;
   constexpr int UNDERLINE_GAP = 3;  // below the baseline
-  constexpr int UNDERLINE_THICKNESS = 2;
-  if (!follow.active() || followSentenceSpine != currentSpineIndex || followSentenceEnd <= followSentenceStart) return;
-  // A page with pictures is not repainted for every sentence (see followJump), so a line there would stand still
-  // under the wrong sentence: it gets none.
+  constexpr int LINE_THICKNESS = 2;
+  constexpr int FRAME_PAD = 3;  // between the text and its frame, left and right
+  constexpr int BAR_WIDTH = 4;
+  constexpr int BAR_GAP = 5;  // between the bar and the text column
+  if (!follow.active() || followMarkSpine != currentSpineIndex || followMarkEnd <= followMarkStart) return;
+  if (followMarkStyle == MarkStyle::Off || (followMarkStyle == MarkStyle::Gray) != underText) return;
+  // A page with pictures is not repainted for every sentence (see followJump), so a mark there would stand still
+  // at the wrong place: it gets none.
   if (page.hasImages()) return;
 
   for (const auto& element : page.elements) {
@@ -3917,12 +3932,15 @@ void EpubReaderActivity::drawFollowUnderline(const Page& page, const int fontId,
     bool any = false;
     int left = 0;
     int right = 0;
-    int y = 0;
+    int top = 0;
+    int bottom = 0;
+    int underlineY = 0;
     for (uint16_t i = 0; i < block->wordCount(); ++i) {
       if (!clippingText::hasVisibleText(block->wordText(i))) continue;
-      // Words the layout added itself (list markers) have no place in the text.
+      // A word belongs to the stretch it starts in, so two stretches never mark the same word. Words the layout
+      // added itself (list markers) have no place in the text.
       const TextBlock::SourceRange range = block->wordSourceRange(i);
-      if (range.start == UINT32_MAX || range.start >= followSentenceEnd || range.end <= followSentenceStart) continue;
+      if (range.start == UINT32_MAX || range.start < followMarkStart || range.start >= followMarkEnd) continue;
       const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
       const int wordFont = clippingWordFont(renderer, fontId, *block, i);
       const int width =
@@ -3930,19 +3948,40 @@ void EpubReaderActivity::drawFollowUnderline(const Page& page, const int fontId,
       if (width <= 0) continue;
       const Rect rect = clippingWordRect(renderer, fontId, line, i, orientedMarginTop, orientedMarginLeft, width);
       if (rect.width <= 0) continue;
-      const int wordLineY = rect.y + renderer.getFontAscenderSize(wordFont) + UNDERLINE_GAP;
+      const int wordUnderlineY = rect.y + renderer.getFontAscenderSize(wordFont) + UNDERLINE_GAP;
       if (!any) {
         left = rect.x;
         right = rect.x + rect.width;
-        y = wordLineY;
+        top = rect.y;
+        bottom = rect.y + rect.height;
+        underlineY = wordUnderlineY;
         any = true;
       } else {
         left = std::min(left, rect.x);
         right = std::max(right, rect.x + rect.width);
-        y = std::max(y, wordLineY);
+        top = std::min(top, rect.y);
+        bottom = std::max(bottom, rect.y + rect.height);
+        underlineY = std::max(underlineY, wordUnderlineY);
       }
     }
-    if (any) renderer.drawLine(left, y, right, y, UNDERLINE_THICKNESS, true);
+    if (!any) continue;
+    switch (followMarkStyle) {
+      case MarkStyle::Underline:
+        renderer.drawLine(left, underlineY, right, underlineY, LINE_THICKNESS, true);
+        break;
+      case MarkStyle::Frame:
+        renderer.drawRect(left - FRAME_PAD, top, right - left + 2 * FRAME_PAD, bottom - top, LINE_THICKNESS, true);
+        break;
+      case MarkStyle::Gray:
+        renderer.fillRectDither(left, top, right - left, bottom - top, Color::LightGray);
+        break;
+      case MarkStyle::MarginBar:
+        // Left of the text column, next to every line the marked text touches.
+        renderer.fillRect(std::max(0, orientedMarginLeft - BAR_GAP - BAR_WIDTH), top, BAR_WIDTH, bottom - top, true);
+        break;
+      case MarkStyle::Off:
+        break;
+    }
   }
 }
 #endif

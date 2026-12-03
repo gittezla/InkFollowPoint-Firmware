@@ -21,9 +21,11 @@ class FollowMode {
     // Visible text offset in that spine item where the narration is now: inside the spoken sentence, estimated
     // from the time into it, so a sentence that runs over a page break turns the page when the voice gets there.
     uint32_t textOffset = 0;
-    // Visible text range of the spoken sentence in that spine item: what the reader underlines.
-    uint32_t sentenceStart = 0;
-    uint32_t sentenceEnd = 0;
+    // What the reader marks on the page, as a visible text range in that spine item: the spoken sentence, or with
+    // the short mark the stretch of it the voice is in. Empty when the listener switched marking off.
+    uint32_t markStart = 0;
+    uint32_t markEnd = 0;
+    follow::MarkStyle markStyle = follow::MarkStyle::Underline;
   };
 
   // How long stop() waits for the radio to be released: briefly when the reader goes on, longer before sleep or

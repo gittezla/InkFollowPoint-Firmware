@@ -268,19 +268,23 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long followReloadMs = 0UL;     // when follow mode last reloaded a chapter
   bool followReloaded = false;
   int followRangePage = -1;  // the page that range belongs to
-  // The spoken sentence, underlined on the page (stage 2). Written under the render lock, read by the render.
-  int followSentenceSpine = -1;
-  uint32_t followSentenceStart = 0;
-  uint32_t followSentenceEnd = 0;
-  unsigned long followUnderlineMs = 0UL;  // when the underline last moved
-  bool followUnderlineOnly = false;       // the next render only moves the underline: no page turn
-  bool followPageHasImages = false;       // the rendered page: its repaint is too slow to move a line for
+  // The spoken text marked on the page: its range in the chapter's visible text and the style the listener chose
+  // in the companion app. Written under the render lock, read by the render.
+  int followMarkSpine = -1;
+  uint32_t followMarkStart = 0;
+  uint32_t followMarkEnd = 0;
+  follow::MarkStyle followMarkStyle = follow::MarkStyle::Underline;
+  unsigned long followUnderlineMs = 0UL;  // when the mark last moved
+  bool followUnderlineOnly = false;       // the next render only moves the mark: no page turn
+  bool followPageHasImages = false;       // the rendered page: its repaint is too slow to move a mark for
   void onExit() override;
   void toggleFollow();
   void followTick();
   void followJump(const FollowMode::Target& target);
-  void setFollowSentence(const FollowMode::Target& target);
-  void drawFollowUnderline(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  void setFollowMark(const FollowMode::Target& target);
+  bool followMarkIs(const FollowMode::Target& target) const;
+  void drawFollowMark(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft,
+                      bool underText) const;
 #endif
   bool canFollowBook() const;
   bool followIsOn() const;
