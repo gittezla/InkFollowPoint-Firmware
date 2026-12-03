@@ -9,6 +9,9 @@ namespace follow {
 
 // Path of the time table inside a reader EPUB made by inkfollowpoint-convert.
 inline constexpr const char* TIME_TABLE_PATH = "META-INF/inkfollowpoint.ifp";
+// The table is held in memory as a whole (about 35 bytes per sentence: 0.9 MB for 50 hours of audio). Larger
+// files are not read: 4 MB would be some 200 hours.
+inline constexpr size_t MAX_TABLE_BYTES = 4u * 1024 * 1024;
 
 // Read-only view of an InkFollowPoint time table, format version 2 (docs/timetable-format.md in the InkFollowPoint
 // repository). Each sentence carries its visible text offset in the chapter, counted like the chapter parser's
@@ -34,6 +37,8 @@ class TimeTable {
   uint32_t bookId() const { return bookIdValue; }
   const char* title() const { return string(titleOffset); }
   uint16_t chapterCount() const { return chapterCountValue; }
+  uint32_t sentences() const { return sentenceCount; }
+  size_t bytes() const { return size; }
   const char* chapterHref(uint16_t chapter) const;
 
   // Index of the sentence spoken at positionMs in the audio file with this key, or -1.

@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "FollowState.h"
+
 class NimBLEClient;
 
 namespace follow {
@@ -15,30 +17,6 @@ namespace follow {
 // Bluetooth LE contract with the InkFollowPoint companion app (docs/protocol.md in the InkFollowPoint repository).
 inline constexpr const char* SERVICE_UUID = "6e770001-b24d-478c-b179-a619d9e01d94";
 inline constexpr const char* STATE_UUID = "6e770002-b24d-478c-b179-a619d9e01d94";
-
-// How the listener wants the spoken text marked on the page; chosen in the companion app and sent with every
-// message (flags bits 2-4). An app that does not know the choice sends 0, the underline.
-enum class MarkStyle : uint8_t { Underline = 0, MarginBar = 1, Frame = 2, Gray = 3, Off = 4 };
-
-// Latest playback state the phone reported.
-struct PlayState {
-  uint32_t bookId = 0;
-  uint32_t positionMs = 0;    // inside the audio file identified by trackKey
-  uint32_t receivedAtMs = 0;  // millis() when the message arrived
-  uint16_t trackKey = 0;
-  uint16_t speedPermille = 1000;
-  uint16_t seq = 0;
-  bool playing = false;
-  bool seeked = false;
-  MarkStyle markStyle = MarkStyle::Underline;
-  bool shortMark = false;  // mark a few words around the voice, not the whole sentence (flags bit 5)
-
-  // Where playback is now: the reported position advanced by the time since it arrived.
-  uint32_t positionAt(uint32_t nowMs) const;
-};
-
-// Decodes one 16-byte state message; false for an unknown version or length.
-bool decodeState(const uint8_t* data, size_t length, PlayState& out);
 
 // True from Link::start() until its worker has released the NimBLE stack completely. The Bluetooth page turner
 // must not start the stack meanwhile (main.cpp asks this through yieldForRadio and fileTransferActive), sleep and
@@ -68,6 +46,9 @@ class Link {
   bool failed() const { return gaveUp.load(); }
   // Copies the newest message; returns true once per message.
   bool takeNew(PlayState& out);
+  // The connected phone plays another book: drop it and look for another phone, passing this one over for a few
+  // seconds. With no other phone around the same one is taken again. Only acts while Connected.
+  void tryAnother() { hopRequested = true; }
 
   void onMessage(const uint8_t* data, size_t length);  // called from the NimBLE host task
   void onPeerGone() { peerGone = true; }               // called from the NimBLE host task
@@ -83,6 +64,7 @@ class Link {
   std::atomic<bool> running{false};
   std::atomic<bool> gaveUp{false};
   std::atomic<bool> peerGone{false};
+  std::atomic<bool> hopRequested{false};
   std::atomic<uint8_t> linkState{static_cast<uint8_t>(State::Off)};
   portMUX_TYPE stateLock = portMUX_INITIALIZER_UNLOCKED;
   PlayState latest{};

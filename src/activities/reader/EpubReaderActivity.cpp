@@ -1102,6 +1102,9 @@ void EpubReaderActivity::loop() {
   if (!prevTriggered && !nextTriggered) {
     // Nothing to act on in this frame: build more of the chapter or prewarm ahead.
     if (!backgroundBuildTick()) {
+#if INKFOLLOWPOINT
+      if (followPrepareTick()) return;
+#endif
       idlePrewarmTick();
     }
     return;
@@ -3923,6 +3926,80 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
     section->currentPage = *page;
   }
   requestUpdate();
+}
+
+namespace {
+unsigned long followPrepareDeadlineMs = 0;
+bool followPrepareMustYield() {
+  return buttonContactClosed() || static_cast<long>(millis() - followPrepareDeadlineMs) >= 0;
+}
+}  // namespace
+
+// Lays out the start of the chapter the narration reaches next and leaves it on the card as a partial section
+// file. The chapter change then finds its first pages ready, instead of unpacking and laying out the chapter
+// while the voice is already there. One bounded piece of work per chapter, in an idle loop frame right after a
+// render: the next thing to draw is then a sentence away. Only while this chapter's own layout is complete, so
+// no second chapter parser (and no second user of the book's style sheet cache) is alive at the same time.
+bool EpubReaderActivity::followPrepareTick() {
+  // A partial section answers for text up to the start of its last page.
+  constexpr int PREPARE_PAGES = 6;
+  // For the layout. Unpacking the chapter comes on top, once; a second try finds it unpacked.
+  constexpr unsigned long PREPARE_BUDGET_MS = 700;
+  constexpr unsigned long AFTER_RENDER_MS = 400;
+  constexpr uint8_t MAX_TRIES = 2;
+
+  const int next = follow.nextSpine();
+  if (next < 0 || !epub || next >= epub->getSpineItemsCount() || next == currentSpineIndex) return false;
+  if (next != followPreparedSpine) {
+    followPreparedSpine = next;
+    followPrepareTries = 0;
+  }
+  if (followPrepareTries >= MAX_TRIES) return false;
+
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock() || overlay != Overlay::None) return false;
+  if (!section || section->isBuilding() || section->isPartial() || buildViewportWidth == 0) return false;
+  if (bleturner::holdsHeap() || buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0) return false;
+  // Not while the page is about to turn: the sentence being spoken runs over the end of this page.
+  if (followRangeSection != section.get() || (followRangeEnd != UINT32_MAX && followMarkEnd >= followRangeEnd)) {
+    return false;
+  }
+  const unsigned long startMs = millis();
+  if (lastRenderCompleteMs == 0 || startMs - lastRenderCompleteMs > AFTER_RENDER_MS) return false;
+  const auto heap = HalMemory::getDefaultHeap();
+  if (heap.freeBytes < BACKGROUND_BUILD_MIN_FREE_HEAP || heap.largestBlockBytes < BACKGROUND_BUILD_MIN_MAX_ALLOC) {
+    return false;
+  }
+
+  ++followPrepareTries;
+  HalPowerManager::Lock powerLock;
+  const ReaderRenderSpec spec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
+  // A build step can lend the framebuffer (image probes) and hands it back white: see backgroundBuildTick().
+  const uint32_t loansBefore = renderer.frameBufferLoanCount();
+  uint16_t pages = 0;
+  bool complete = false;
+  {
+    Section ahead(epub, next, renderer);
+    if (ahead.loadSectionFile(spec)) {
+      followPrepareTries = MAX_TRIES;  // laid out before, in full or as far as someone read
+      return false;
+    }
+    if (ahead.startBuild(spec)) {
+      followPrepareDeadlineMs = millis() + PREPARE_BUDGET_MS;
+      if (ahead.buildSomeMore(PREPARE_PAGES, &followPrepareMustYield)) {
+        pages = ahead.pageCount;
+        complete = ahead.isBuildComplete();
+      }
+    }
+  }  // the destructor keeps the pages laid out so far as a partial section file
+  if (complete || pages >= 2) followPrepareTries = MAX_TRIES;
+  LOG_INF("FLW", "Next chapter (spine %d) laid out ahead: %u pages%s in %lu ms", next, pages,
+          complete ? ", all of it" : "", millis() - startMs);
+  if (renderer.frameBufferLoanCount() != loansBefore) {
+    pageBufferStale = true;
+    requestUpdate();
+  }
+  return true;
 }
 
 // Marks the spoken text on the page being rendered, in the style the listener chose in the companion app: every

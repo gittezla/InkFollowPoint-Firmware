@@ -6,6 +6,8 @@
 #include <BlePageTurner.h>
 #include <Epub.h>
 #include <FollowLink.h>
+#include <HalMemory.h>
+#include <HalPowerManager.h>
 #include <Logging.h>
 #include <Txt.h>
 
@@ -29,6 +31,11 @@ constexpr uint32_t STALE_PLAYING_MS = 20UL * 1000;
 constexpr uint32_t TURN_LEAD_MS = 500;
 // Length of the short mark in characters of text: about six English words with their spaces.
 constexpr uint32_t SHORT_MARK_CHARS = 36;
+// A connected phone that plays another book is dropped after this long, to look for another phone (two listeners
+// in one room). Long enough for a phone that is only changing books.
+constexpr uint32_t HOP_AFTER_MS = 3000;
+// With one phone around, the reader comes back to it; it is not dropped again before this.
+constexpr uint32_t HOP_AGAIN_MS = 60UL * 1000;
 
 bool pageTurnerWantsRadio() {
   const bleturner::Status st = bleturner::status();
@@ -53,6 +60,11 @@ bool FollowMode::start(const Epub& epub) {
     return false;
   }
   size_t size = 0;
+  if (!epub.getItemSize(follow::TIME_TABLE_PATH, &size) || size > follow::MAX_TABLE_BYTES) {
+    LOG_ERR("FLW", "Time table missing or too large (%u bytes)", static_cast<unsigned>(size));
+    pendingNote = Note::Failed;
+    return false;
+  }
   uint8_t* bytes = epub.readItemContentsToBytes(follow::TIME_TABLE_PATH, &size);
   if (!bytes || !table.parse(bytes, size)) {  // parse() owns bytes from here, also on failure
     LOG_ERR("FLW", "No usable time table in %s", epub.getPath().c_str());
@@ -71,15 +83,28 @@ bool FollowMode::start(const Epub& epub) {
   isActive = true;
   wasConnected = false;
   otherBookNoted = false;
+  heardFromPhone = false;
+  hopped = false;
+  lastHopMs = 0;
   haveState = false;
+  nextKnownFor = UINT32_MAX;
+  nextSpineIndex = -1;
   state = follow::PlayState{};
   lastMessageMs = millis();
+  startedAtMs = lastMessageMs;
+  batteryAtStart = powerManager.getBatteryPercentage();
   pendingNote = Note::Waiting;
-  LOG_INF("FLW", "Follow mode on");
+  // Figures for sizing: read them on the serial log.
+  LOG_INF("FLW", "Follow mode on: table %u bytes, %u sentences; RAM free %u internal, %u PSRAM; battery %u%%",
+          static_cast<unsigned>(table.bytes()), static_cast<unsigned>(table.sentences()),
+          static_cast<unsigned>(HalMemory::getInternalHeap().freeBytes),
+          static_cast<unsigned>(HalMemory::getPsramHeap().freeBytes), batteryAtStart);
   return true;
 }
 
 void FollowMode::end(const Note note) {
+  LOG_INF("FLW", "Follow mode ran %u min; battery %u%% -> %u%%", static_cast<unsigned>((millis() - startedAtMs) / 60000),
+          batteryAtStart, powerManager.getBatteryPercentage());
   isActive = false;
   haveState = false;
   table.clear();
@@ -120,13 +145,32 @@ bool FollowMode::poll(Target& out) {
     return false;
   }
   const bool connected = link().state() == follow::Link::State::Connected;
-  if (connected && !wasConnected) pendingNote = Note::Connected;
+  // After a phone was dropped for another book, "connected" is only said once this book is heard.
+  if (connected && !wasConnected && !hopped) pendingNote = Note::Connected;
+  if (!connected && wasConnected) heardFromPhone = false;
   wasConnected = connected;
 
   const bool fresh = link().takeNew(state);
-  if (fresh) haveState = true;
+  if (fresh) {
+    haveState = true;
+    heardFromPhone = true;  // the first message of a connection arrives just before the link reports Connected
+  }
   const bool sameBook = haveState && state.bookId == table.bookId();
-  if (fresh && sameBook) lastMessageMs = now;
+  if (fresh && sameBook) {
+    lastMessageMs = now;
+    if (hopped) pendingNote = Note::Connected;
+    hopped = false;
+    lastHopMs = 0;
+  }
+  // The phone connected now plays another book: another phone nearby may play this one.
+  if (sameBook || !heardFromPhone) wrongBookSinceMs = now;
+  if (connected && now - wrongBookSinceMs >= HOP_AFTER_MS && (lastHopMs == 0 || now - lastHopMs >= HOP_AGAIN_MS)) {
+    link().tryAnother();
+    hopped = true;
+    lastHopMs = now != 0 ? now : 1;
+    heardFromPhone = false;
+    wrongBookSinceMs = now;
+  }
   // Silence, or only another book playing, for this long: the listener is not needed.
   if (now - lastMessageMs > SILENCE_STOP_MS) {
     stop(0);
@@ -150,6 +194,18 @@ bool FollowMode::poll(Target& out) {
   const follow::TimeTable::Sentence s = table.sentence(index);
   out.spineIndex = s.chapter < spineOfChapter.size() ? spineOfChapter[s.chapter] : -1;
   out.textOffset = s.textStart;
+  if (s.chapter != nextKnownFor) {
+    // Once per chapter: the first later sentence that lies in another chapter names what comes next.
+    nextKnownFor = s.chapter;
+    nextSpineIndex = -1;
+    for (uint32_t i = static_cast<uint32_t>(index) + 1; i < table.sentences(); ++i) {
+      const uint16_t chapter = table.sentence(static_cast<int>(i)).chapter;
+      if (chapter == s.chapter) continue;
+      const int spine = chapter < spineOfChapter.size() ? spineOfChapter[chapter] : -1;
+      if (spine != out.spineIndex) nextSpineIndex = spine;
+      break;
+    }
+  }
   // Inside the sentence the text is taken as spoken evenly; in a pause after it the place is the sentence's end.
   // The lookup above guarantees position >= s.startMs.
   const uint32_t textLength = s.textEnd > s.textStart ? s.textEnd - s.textStart : 0;

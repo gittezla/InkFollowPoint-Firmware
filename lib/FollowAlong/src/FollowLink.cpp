@@ -10,14 +10,15 @@
 namespace follow {
 
 namespace {
-constexpr uint8_t PROTOCOL_VERSION = 1;
-constexpr size_t STATE_SIZE = 16;
 constexpr uint32_t SCAN_SLICE_MS = 1000;  // short slices: stop() is noticed within about a second
 constexpr uint32_t RETRY_PAUSE_MS = 2000;
 constexpr uint32_t CONNECT_TIMEOUT_MS = 3000;
 constexpr uint32_t RELEASE_WAIT_MS = 10000;  // a NimBLE disconnect takes up to the supervision timeout
+constexpr uint32_t AVOID_MS = 8000;          // a phone with another book is passed over this long: a few scans
 constexpr uint32_t POLL_MS = 100;
-constexpr uint32_t TASK_STACK = 8192;  // connect, service discovery and logging run on it; not measured on hardware
+// Connect, service discovery and logging run on it. Not measured on hardware yet: the task logs how much of it
+// was never used when it ends.
+constexpr uint32_t TASK_STACK = 8192;
 // Heap the stack needs on the ESP32-S3, measured for the page turner (lib/BlePageTurner/src/RadioPolicy.h,
 // kS3Profile): about 46.5 KB plus one allocator page, and a largest free block of 24 KB left before and after
 // the start so page builds still get their buffers. Copied because RadioPolicy.h is private to that library.
@@ -33,12 +34,6 @@ constexpr uint16_t CONN_TIMEOUT = 600;
 
 std::atomic<bool> busy{false};
 
-uint16_t le16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
-uint32_t le32(const uint8_t* p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
-         (static_cast<uint32_t>(p[3]) << 24);
-}
-
 bool heapAllows(const size_t freeBytes, const char* when) {
   const auto heap = HalMemory::getInternalHeap();
   if (heap.freeBytes >= freeBytes && heap.largestBlockBytes >= MIN_LARGEST_BLOCK) return true;
@@ -48,10 +43,16 @@ bool heapAllows(const size_t freeBytes, const char* when) {
 }
 
 // Remembers the first advertiser of the InkFollowPoint service; NimBLE keeps no scan results (setMaxResults(0)),
-// so a crowded place costs no heap.
+// so a crowded place costs no heap. One address can be passed over: the phone that plays another book.
 class PhoneFinder : public NimBLEScanCallbacks {
  public:
   void reset() { found = false; }
+  // Both only between scans: onResult() reads the address from the NimBLE host task.
+  void avoid(const NimBLEAddress& phone) {
+    avoided = phone;
+    avoiding = true;
+  }
+  void avoidNone() { avoiding = false; }
   bool take(NimBLEAddress& out) {
     if (!found.load()) return false;
     out = address;
@@ -61,12 +62,15 @@ class PhoneFinder : public NimBLEScanCallbacks {
     static const NimBLEUUID service(SERVICE_UUID);  // built once: this runs for every advertisement heard
     if (found.load() || !device || !device->isConnectable()) return;
     if (!device->isAdvertisingService(service)) return;
+    if (avoiding && device->getAddress() == avoided) return;
     address = device->getAddress();
     found = true;
   }
 
  private:
   NimBLEAddress address;
+  NimBLEAddress avoided;
+  bool avoiding = false;
   std::atomic<bool> found{false};
 };
 
@@ -93,28 +97,6 @@ bool waitReleased(NimBLEClient* client) {
 }  // namespace
 
 bool radioBusy() { return busy.load(); }
-
-uint32_t PlayState::positionAt(const uint32_t nowMs) const {
-  if (!playing) return positionMs;
-  const uint64_t elapsed = static_cast<uint32_t>(nowMs - receivedAtMs);
-  return positionMs + static_cast<uint32_t>(elapsed * speedPermille / 1000);
-}
-
-bool decodeState(const uint8_t* data, const size_t length, PlayState& out) {
-  if (!data || length < STATE_SIZE || data[0] != PROTOCOL_VERSION) return false;
-  out.playing = (data[1] & 0x01) != 0;
-  out.seeked = (data[1] & 0x02) != 0;
-  const uint8_t style = (data[1] >> 2) & 0x07;
-  out.markStyle = style <= static_cast<uint8_t>(MarkStyle::Off) ? static_cast<MarkStyle>(style) : MarkStyle::Underline;
-  out.shortMark = (data[1] & 0x20) != 0;
-  out.bookId = le32(data + 2);
-  out.trackKey = le16(data + 6);
-  out.positionMs = le32(data + 8);
-  out.speedPermille = le16(data + 12);
-  out.seq = le16(data + 14);
-  if (out.speedPermille == 0) out.speedPermille = 1000;
-  return true;
-}
 
 Link::~Link() { stop(0); }
 
@@ -187,9 +169,16 @@ bool Link::session(NimBLEClient* client) {
   NimBLEScan* scan = NimBLEDevice::getScan();
   static PhoneFinder finder;
   scan->setScanCallbacks(&finder, false);
+  finder.avoidNone();
+  bool avoiding = false;
+  uint32_t avoidSinceMs = 0;
 
   while (!stopRequested.load()) {
     linkState = static_cast<uint8_t>(State::Searching);
+    if (avoiding && millis() - avoidSinceMs >= AVOID_MS) {
+      finder.avoidNone();
+      avoiding = false;
+    }
     finder.reset();
     scan->getResults(SCAN_SLICE_MS, false);
     NimBLEAddress phone;
@@ -218,11 +207,18 @@ bool Link::session(NimBLEClient* client) {
         onMessage(value.data(), value.size());
       }
       LOG_INF("FLW", "Connected to %s", phone.toString().c_str());
+      hopRequested = false;  // a request left over from the last phone
       linkState = static_cast<uint8_t>(State::Connected);
-      while (!stopRequested.load() && !peerGone.load() && client->isConnected()) {
+      while (!stopRequested.load() && !peerGone.load() && client->isConnected() && !hopRequested.load()) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS * 2));
       }
       linkState = static_cast<uint8_t>(State::Searching);
+      if (hopRequested.exchange(false) && !stopRequested.load()) {
+        LOG_INF("FLW", "This phone plays another book: looking for another one");
+        finder.avoid(phone);
+        avoiding = true;
+        avoidSinceMs = millis();
+      }
     } else if (!stopRequested.load()) {
       LOG_ERR("FLW", "Phone found but its state characteristic is unusable");
     }
@@ -237,12 +233,16 @@ bool Link::session(NimBLEClient* client) {
 
 void Link::run() {
   // The task stack is already taken, so the start limit is checked as the page turner checks it.
+  const size_t freeBefore = HalMemory::getInternalHeap().freeBytes;
   if (!heapAllows(START_FREE_BYTES, "for Bluetooth")) {
     gaveUp = true;
   } else if (!NimBLEDevice::init("")) {
     LOG_ERR("FLW", "NimBLE init failed");
     gaveUp = true;
   } else {
+    const auto heapUp = HalMemory::getInternalHeap();
+    LOG_INF("FLW", "Bluetooth up: internal RAM %u -> %u free, largest block %u", static_cast<unsigned>(freeBefore),
+            static_cast<unsigned>(heapUp.freeBytes), static_cast<unsigned>(heapUp.largestBlockBytes));
     NimBLEClient* client = nullptr;
     if (!heapAllows(0, "after starting Bluetooth")) {
       gaveUp = true;
@@ -274,7 +274,8 @@ void Link::run() {
     }
   }
   linkState = static_cast<uint8_t>(State::Off);
-  LOG_INF("FLW", "Bluetooth released");
+  LOG_INF("FLW", "Bluetooth released; %u of %u bytes of the link task's stack were never used",
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)), static_cast<unsigned>(TASK_STACK));
   xSemaphoreGive(finished);
   running = false;
   busy = false;

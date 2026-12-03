@@ -277,10 +277,16 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long followUnderlineMs = 0UL;  // when the mark last moved
   bool followUnderlineOnly = false;       // the next render only moves the mark: no page turn
   bool followPageHasImages = false;       // the rendered page: its repaint is too slow to move a mark for
+  // The chapter the narration reaches next is laid out ahead (followPrepareTick): the spine item last tried, and
+  // how often.
+  int followPreparedSpine = -1;
+  uint8_t followPrepareTries = 0;
   void onExit() override;
   void toggleFollow();
   void followTick();
   void followJump(const FollowMode::Target& target);
+  // True when it did work in this loop frame.
+  bool followPrepareTick();
   void setFollowMark(const FollowMode::Target& target);
   bool followMarkIs(const FollowMode::Target& target) const;
   // Where a follow mark is drawn: under the page's text, over it, or into the gray planes of the text smoothing.

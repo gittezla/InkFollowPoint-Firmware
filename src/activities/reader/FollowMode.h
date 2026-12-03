@@ -50,6 +50,9 @@ class FollowMode {
   bool keepAwake() const;
   // One-shot status for a short popup; Note::None when nothing new happened.
   Note takeNote();
+  // The spine item the narration reaches after the chapter it is in now, so the reader can lay it out ahead.
+  // -1 while no place is known, and in the book's last chapter.
+  int nextSpine() const { return isActive ? nextSpineIndex : -1; }
 
  private:
   void end(Note note);
@@ -61,7 +64,15 @@ class FollowMode {
   bool haveState = false;
   bool wasConnected = false;
   bool otherBookNoted = false;
+  bool heardFromPhone = false;    // a message from the phone connected now
+  bool hopped = false;            // the last phone was dropped for playing another book
+  uint32_t wrongBookSinceMs = 0;  // since when the connected phone is known to play another book
+  uint32_t lastHopMs = 0;         // 0: not dropped a phone since this book was last heard
+  uint32_t startedAtMs = 0;
+  uint16_t batteryAtStart = 0;
   uint32_t lastMessageMs = 0;  // last message about this book: another book playing keeps nothing awake
+  uint32_t nextKnownFor = UINT32_MAX;  // the table chapter nextSpineIndex was looked up for
+  int nextSpineIndex = -1;
   Note pendingNote = Note::None;
 };
 
