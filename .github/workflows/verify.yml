@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  REF: e1adb7bacbb3fc865663cb46367bc93f6d9ce96b
+  REF: 67f03015797a843906bf9a84dc0aa2565512905e
 
 jobs:
   host-test:
@@ -27,11 +27,11 @@ jobs:
       - name: Configure
         run: cmake -S test -B build/test -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build the chapter parser test
-        run: cmake --build build/test --target ChapterHtmlSlimParserTest
+        run: cmake --build build/test --target FollowOffsetsTest ChapterHtmlSlimParserTest
       - name: Follow offsets test
-        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest --gtest_filter='*FollowOffsetsMatchConverter*'
+        run: build/test/follow_offsets/FollowOffsetsTest
       - name: All chapter parser tests
-        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest
+        run: build/test/chapter_html_slim_parser/ChapterHtmlSlimParserTest --gtest_brief=1
 
   firmware:
     runs-on: ubuntu-latest
