@@ -283,8 +283,10 @@ class EpubReaderActivity final : public ReaderActivity {
   void followJump(const FollowMode::Target& target);
   void setFollowMark(const FollowMode::Target& target);
   bool followMarkIs(const FollowMode::Target& target) const;
+  // Where a follow mark is drawn: under the page's text, over it, or into the gray planes of the text smoothing.
+  enum class FollowMarkPass : uint8_t { UnderText, OverText, GrayPlanes };
   void drawFollowMark(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft,
-                      bool underText) const;
+                      FollowMarkPass pass) const;
 #endif
   bool canFollowBook() const;
   bool followIsOn() const;

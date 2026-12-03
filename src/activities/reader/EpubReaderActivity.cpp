@@ -2273,6 +2273,15 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   const bool combinedGrayscaleBase = tiledGrayscale && (!pageHasImages || BoardConfig::isEegoA4()) &&
                                      grayscale.base == HalDisplay::GrayscaleBase::Combined;
   const bool overlapRefresh = tiledGrayscale && grayscale.asyncBase && !pageHasImages;
+#if INKFOLLOWPOINT
+  // The gray follow mark as the panel's own gray instead of a dot pattern. The X4 Pro shows a text page as one
+  // waveform that drives every pixel to black, gray or white by its history (the combined base); there a pixel
+  // marked in the gray planes becomes gray whatever the B/W page holds. A dot pattern suffers on that path: where
+  // the previous page had letters, the white dots are driven hard and wash out the black dots between them, so
+  // the old letters stand white in the gray. Other panels and pages keep the pattern.
+  const bool followGrayInPlanes = combinedGrayscaleBase && needsTextGrayscale && !pageHasImages &&
+                                  !display.isInverted() && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
+#endif
   auto renderGrayscalePass = [&]() {
     // A4 gray planes replace the full page, including its clipping highlights.
     if (BoardConfig::isEegoA4()) drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
@@ -2281,6 +2290,13 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     } else {
       page->renderImages(renderer, fontId, orientedMarginLeft, orientedMarginTop);
     }
+#if INKFOLLOWPOINT
+    // After the text: inside the mark the planes become the B/W page, so the paper turns gray and every glyph
+    // pixel, smoothed edge included, stays black. Text on gray reads better a little heavier.
+    if (followGrayInPlanes) {
+      drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, FollowMarkPass::GrayPlanes);
+    }
+#endif
     // A4 replaces the whole frame with its gray planes, including the status bar.
     if (absoluteImageGrayscale || BoardConfig::isEegoA4()) renderStatusBar();
   };
@@ -2295,13 +2311,16 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   [[maybe_unused]] const bool drewClippingHighlights =
       drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
 #if INKFOLLOWPOINT
-  // The follow mark goes into the B/W page only, like the status bar: the gray passes add text smoothing and
-  // leave the rest as it is. A gray background under the text, lines over it.
-  drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, /*underText=*/true);
+  // The follow mark goes into the B/W page, like the status bar: the gray passes add text smoothing and leave
+  // the rest as it is. A gray pattern under the text, lines over it. Where the gray comes from the gray planes
+  // instead (see followGrayInPlanes), the B/W page keeps white paper there.
+  if (!followGrayInPlanes) {
+    drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, FollowMarkPass::UnderText);
+  }
 #endif
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
 #if INKFOLLOWPOINT
-  drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, /*underText=*/false);
+  drawFollowMark(*page, fontId, orientedMarginTop, orientedMarginLeft, FollowMarkPass::OverText);
 #endif
   renderStatusBar();
   const auto tBwRender = millis();
@@ -3908,10 +3927,10 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
 
 // Marks the spoken text on the page being rendered, in the style the listener chose in the companion app: every
 // word that starts inside the marked range, one mark per text line. The same word geometry as the clipping
-// highlights. underText is the pass before the page's text is drawn: the gray background belongs there, the lines
-// of the other styles go over the text afterwards.
+// highlights. The pass says where the caller is: the gray background goes under the page's text as a dot pattern,
+// or into the gray planes as the panel's own gray; the lines of the other styles go over the text.
 void EpubReaderActivity::drawFollowMark(const Page& page, const int fontId, const int orientedMarginTop,
-                                        const int orientedMarginLeft, const bool underText) const {
+                                        const int orientedMarginLeft, const FollowMarkPass pass) const {
   using follow::MarkStyle;
   constexpr int UNDERLINE_GAP = 3;  // below the baseline
   constexpr int LINE_THICKNESS = 2;
@@ -3919,7 +3938,10 @@ void EpubReaderActivity::drawFollowMark(const Page& page, const int fontId, cons
   constexpr int BAR_WIDTH = 4;
   constexpr int BAR_GAP = 5;  // between the bar and the text column
   if (!follow.active() || followMarkSpine != currentSpineIndex || followMarkEnd <= followMarkStart) return;
-  if (followMarkStyle == MarkStyle::Off || (followMarkStyle == MarkStyle::Gray) != underText) return;
+  // Gray is drawn under the text or into the gray planes, every other style over the text.
+  if (followMarkStyle == MarkStyle::Off || (followMarkStyle == MarkStyle::Gray) == (pass == FollowMarkPass::OverText)) {
+    return;
+  }
   // A page with pictures is not repainted for every sentence (see followJump), so a mark there would stand still
   // at the wrong place: it gets none.
   if (page.hasImages()) return;
@@ -3973,7 +3995,11 @@ void EpubReaderActivity::drawFollowMark(const Page& page, const int fontId, cons
         renderer.drawRect(left - FRAME_PAD, top, right - left + 2 * FRAME_PAD, bottom - top, LINE_THICKNESS, true);
         break;
       case MarkStyle::Gray:
-        renderer.fillRectDither(left, top, right - left, bottom - top, Color::LightGray);
+        if (pass == FollowMarkPass::GrayPlanes) {
+          renderer.copyPageToGrayPlanes(left, top, right - left, bottom - top);
+        } else {
+          renderer.fillRectDither(left, top, right - left, bottom - top, Color::LightGray);
+        }
         break;
       case MarkStyle::MarginBar:
         // Left of the text column, next to every line the marked text touches.

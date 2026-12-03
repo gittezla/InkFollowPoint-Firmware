@@ -700,6 +700,44 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
   }
 }
 
+#if INKFOLLOWPOINT
+void GfxRenderer::copyPageToGrayPlanes(const int x, const int y, const int width, const int height) const {
+  // Without a plane target the framebuffer would be copied onto itself.
+  if (!_stripActive || _stripBuf == nullptr || frameBuffer == nullptr || width <= 0 || height <= 0) return;
+  if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
+  const int left = std::max(x, clipLeft_);
+  const int top = std::max(y, clipTop_);
+  const int right = std::min(x + width, clipRight_);
+  const int bottom = std::min(y + height, clipBottom_);
+  for (int logicalY = top; logicalY < bottom; ++logicalY) {
+    for (int logicalX = left; logicalX < right; ++logicalX) {
+      int phyX = 0;
+      int phyY = 0;
+      rotateCoordinates(orientation, logicalX, logicalY, &phyX, &phyY, panelWidth, panelHeight);
+      if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) continue;
+      if (phyY < _stripY0 || phyY >= _stripY0 + _stripRows) continue;  // outside the band being rendered
+      const uint8_t mask = 0x80u >> (phyX & 7);
+      const bool white = (frameBuffer[static_cast<uint32_t>(phyY) * panelWidthBytes + phyX / 8] & mask) != 0;
+      const uint32_t byteIndex = static_cast<uint32_t>(phyY - _stripY0) * panelWidthBytes + phyX / 8;
+      if (white) {
+        _stripBuf[byteIndex] |= mask;
+      } else {
+        _stripBuf[byteIndex] &= static_cast<uint8_t>(~mask);
+      }
+#ifdef BOARD_HAS_PSRAM
+      if (_grayPairMsb) {
+        if (white) {
+          _grayPairMsb[byteIndex] |= mask;
+        } else {
+          _grayPairMsb[byteIndex] &= static_cast<uint8_t>(~mask);
+        }
+      }
+#endif
+    }
+  }
+}
+#endif
+
 int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontFamily::Style style,
                               const BidiUtils::BidiBaseDir baseDir) const {
   if (text == nullptr || *text == '\0') {

@@ -316,6 +316,12 @@ class GfxRenderer {
   void fillRect(int x, int y, int width, int height, bool state = true) const;
   // PreserveInk adds the pattern's black pixels without clearing existing ink.
   void fillRectDither(int x, int y, int width, int height, Color color, DitherMode mode = DitherMode::Replace) const;
+#if INKFOLLOWPOINT
+  // Follow mode, while a gray plane target is active: inside the rectangle the plane (or plane pair) becomes a
+  // copy of the B/W page in the framebuffer. Its white pixels are then marked for gray, its ink is left alone.
+  // Does nothing without a plane target.
+  void copyPageToGrayPlanes(int x, int y, int width, int height) const;
+#endif
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, Color color) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,
                        bool roundBottomLeft, bool roundBottomRight, Color color) const;
