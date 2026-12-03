@@ -148,6 +148,8 @@ bool FollowMode::poll(Target& out) {
   const follow::TimeTable::Sentence s = table.sentence(index);
   out.spineIndex = s.chapter < spineOfChapter.size() ? spineOfChapter[s.chapter] : -1;
   out.textOffset = s.textStart;
+  out.sentenceStart = s.textStart;
+  out.sentenceEnd = s.textEnd;
   // Inside the sentence the text is taken as spoken evenly; in a pause after it the place is the sentence's end.
   // The lookup above guarantees position >= s.startMs.
   if (s.endMs > s.startMs && s.textEnd > s.textStart) {

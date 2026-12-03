@@ -267,10 +267,20 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long followRecheckAtMs = 0UL;  // 0: no recheck; else look again then (page end not known yet)
   unsigned long followReloadMs = 0UL;     // when follow mode last reloaded a chapter
   bool followReloaded = false;
+  int followRangePage = -1;  // the page that range belongs to
+  // The spoken sentence, underlined on the page (stage 2). Written under the render lock, read by the render.
+  int followSentenceSpine = -1;
+  uint32_t followSentenceStart = 0;
+  uint32_t followSentenceEnd = 0;
+  unsigned long followUnderlineMs = 0UL;  // when the underline last moved
+  bool followUnderlineOnly = false;       // the next render only moves the underline: no page turn
+  bool followPageHasImages = false;       // the rendered page: its repaint is too slow to move a line for
   void onExit() override;
   void toggleFollow();
   void followTick();
   void followJump(const FollowMode::Target& target);
+  void setFollowSentence(const FollowMode::Target& target);
+  void drawFollowUnderline(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
 #endif
   bool canFollowBook() const;
   bool followIsOn() const;

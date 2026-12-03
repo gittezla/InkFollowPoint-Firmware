@@ -2072,7 +2072,20 @@ void EpubReaderActivity::renderBook() {
     currentPageLinkMarginTop = orientedMarginTop;
 
     const auto start = millis();
+#if INKFOLLOWPOINT
+    // A render that only moves the follow underline is no page turn: it neither uses up the pages until the next
+    // cleaning refresh nor is that refresh itself (which would flash at every sentence); the count stays for the
+    // next real page.
+    const bool underlineOnly = followUnderlineOnly;
+    followUnderlineOnly = false;
+    followPageHasImages = p->hasImages();
+    const int refreshCountdown = pagesUntilFullRefresh;
+    if (underlineOnly && pagesUntilFullRefresh <= 1) pagesUntilFullRefresh = 2;
+#endif
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+#if INKFOLLOWPOINT
+    if (underlineOnly) pagesUntilFullRefresh = refreshCountdown;
+#endif
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
     markPageRendered();
@@ -2282,6 +2295,10 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   [[maybe_unused]] const bool drewClippingHighlights =
       drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+#if INKFOLLOWPOINT
+  // In the B/W page only, like the status bar: the gray passes add text smoothing and leave black as it is.
+  drawFollowUnderline(*page, fontId, orientedMarginTop, orientedMarginLeft);
+#endif
   renderStatusBar();
   const auto tBwRender = millis();
 
@@ -3778,13 +3795,29 @@ void EpubReaderActivity::followTick() {
     requestUpdate();
   }
 
-  if (placeKnown) followJump(target);
+  if (placeKnown) {
+    followJump(target);
+  } else if (!follow.active() && followSentenceSpine >= 0) {
+    // Follow mode ended: forget the sentence. Its line goes with the render of the closing message.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock()) followSentenceSpine = -1;
+  }
 }
 
-// Puts up the page that holds the narration's place. Same means as a progress sync (applyProgressChange): the
-// page whose visible text range holds the offset, or the chapter reloaded with a pending offset jump that the
-// build runs up to.
+void EpubReaderActivity::setFollowSentence(const FollowMode::Target& target) {
+  followSentenceSpine = target.spineIndex;
+  followSentenceStart = target.sentenceStart;
+  followSentenceEnd = target.sentenceEnd;
+  followUnderlineMs = millis();
+}
+
+// Puts up the page that holds the narration's place, and on that page moves the underline to the spoken sentence.
+// The page: same means as a progress sync (applyProgressChange), the page whose visible text range holds the
+// offset, or the chapter reloaded with a pending offset jump that the build runs up to. The underline: an ordinary
+// render of the same page, drawn by drawFollowUnderline().
 void EpubReaderActivity::followJump(const FollowMode::Target& target) {
+  // Sentences that follow each other faster than the panel refreshes share a line move.
+  constexpr unsigned long UNDERLINE_PAUSE_MS = 1000;
   // Small steps back come from the timing of the phone's messages, not from the listener: they turn no page.
   constexpr uint32_t BACK_TOLERANCE_CHARS = 40;
   // While the end of the shown page is not laid out yet, look again this often.
@@ -3802,10 +3835,25 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   if (!section && currentSpineIndex < epub->getSpineItemsCount()) return;  // a chapter is on its way to the screen
 
   const unsigned long now = millis();
-  if (sameChapter && section && followRangeSection == section.get() &&
-      target.textOffset + BACK_TOLERANCE_CHARS >= followRangeStart && target.textOffset < followRangeEnd &&
-      (followRecheckAtMs == 0 || static_cast<long>(now - followRecheckAtMs) < 0)) {
-    return;  // still on the page follow mode put up
+  const bool onFollowPage = sameChapter && section && followRangeSection == section.get() &&
+                            target.textOffset + BACK_TOLERANCE_CHARS >= followRangeStart &&
+                            target.textOffset < followRangeEnd &&
+                            (followRecheckAtMs == 0 || static_cast<long>(now - followRecheckAtMs) < 0);
+  if (onFollowPage) {
+    // Still on the page follow mode put up: only the underline may have to move. Not while the listener has
+    // turned to another page by hand (that page has nothing to underline), and not on a page with pictures: its
+    // repaint takes a base refresh and a gray pass, too slow and too restless for every sentence. Such a page
+    // shows no line at all.
+    const bool sameSentence = followSentenceSpine == target.spineIndex && followSentenceStart == target.sentenceStart &&
+                              followSentenceEnd == target.sentenceEnd;
+    if (sameSentence || followPageHasImages || section->currentPage != followRangePage ||
+        now - followUnderlineMs < UNDERLINE_PAUSE_MS) {
+      return;
+    }
+    setFollowSentence(target);
+    followUnderlineOnly = true;
+    requestUpdate();
+    return;
   }
 
   const auto page = sameChapter && section ? section->getPageForVisibleTextOffset(target.textOffset) : std::nullopt;
@@ -3822,6 +3870,7 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
     pendingOffsetJump = target.textOffset;
     section.reset();
     followRangeSection = nullptr;
+    setFollowSentence(target);
     requestUpdate();
     return;
   }
@@ -3834,9 +3883,66 @@ void EpubReaderActivity::followJump(const FollowMode::Target& target) {
   // got further yet (then look again soon).
   followRangeEnd = nextStart ? *nextStart : UINT32_MAX;
   followRecheckAtMs = !nextStart && (section->isPartial() || section->isBuilding()) ? now + OPEN_END_RECHECK_MS : 0;
-  if (*page == section->currentPage) return;
-  clearDeferredReposition();
-  section->currentPage = *page;
+  followRangePage = *page;
+  const bool pageShown = *page == section->currentPage;
+  const bool sameSentence = followSentenceSpine == target.spineIndex && followSentenceStart == target.sentenceStart &&
+                            followSentenceEnd == target.sentenceEnd;
+  if (pageShown && (sameSentence || followPageHasImages)) return;
+  setFollowSentence(target);
+  if (pageShown) {
+    followUnderlineOnly = true;  // the page stands, only the line moves
+  } else {
+    clearDeferredReposition();
+    section->currentPage = *page;
+  }
   requestUpdate();
+}
+
+// Underlines the spoken sentence on the page being rendered: every word whose place in the chapter's visible text
+// lies inside the sentence, one line per text line. The same word geometry as the clipping highlights.
+void EpubReaderActivity::drawFollowUnderline(const Page& page, const int fontId, const int orientedMarginTop,
+                                             const int orientedMarginLeft) const {
+  constexpr int UNDERLINE_GAP = 3;  // below the baseline
+  constexpr int UNDERLINE_THICKNESS = 2;
+  if (!follow.active() || followSentenceSpine != currentSpineIndex || followSentenceEnd <= followSentenceStart) return;
+  // A page with pictures is not repainted for every sentence (see followJump), so a line there would stand still
+  // under the wrong sentence: it gets none.
+  if (page.hasImages()) return;
+
+  for (const auto& element : page.elements) {
+    if (element->getTag() != TAG_PageLine) continue;
+    const auto& line = static_cast<const PageLine&>(*element);
+    const auto& block = line.getBlock();
+    if (!block || !block->valid()) continue;
+    bool any = false;
+    int left = 0;
+    int right = 0;
+    int y = 0;
+    for (uint16_t i = 0; i < block->wordCount(); ++i) {
+      if (!clippingText::hasVisibleText(block->wordText(i))) continue;
+      // Words the layout added itself (list markers) have no place in the text.
+      const TextBlock::SourceRange range = block->wordSourceRange(i);
+      if (range.start == UINT32_MAX || range.start >= followSentenceEnd || range.end <= followSentenceStart) continue;
+      const auto style = static_cast<EpdFontFamily::Style>(block->wordStyle(i) & ~EpdFontFamily::UNDERLINE);
+      const int wordFont = clippingWordFont(renderer, fontId, *block, i);
+      const int width =
+          renderer.getTextAdvanceX(wordFont, block->laidOutWord(i), style, block->getBlockStyle().characterSpacing);
+      if (width <= 0) continue;
+      const Rect rect = clippingWordRect(renderer, fontId, line, i, orientedMarginTop, orientedMarginLeft, width);
+      if (rect.width <= 0) continue;
+      const int wordLineY = rect.y + renderer.getFontAscenderSize(wordFont) + UNDERLINE_GAP;
+      if (!any) {
+        left = rect.x;
+        right = rect.x + rect.width;
+        y = wordLineY;
+        any = true;
+      } else {
+        left = std::min(left, rect.x);
+        right = std::max(right, rect.x + rect.width);
+        y = std::max(y, wordLineY);
+      }
+    }
+    if (any) renderer.drawLine(left, y, right, y, UNDERLINE_THICKNESS, true);
+  }
 }
 #endif
