@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  REF: 307b28cfc26d41125ab6a928f1eae56b641113ac
+  REF: 6d53398bb29948dd0d85d76bf05944d48047dd9c
 
 jobs:
   host-test:
