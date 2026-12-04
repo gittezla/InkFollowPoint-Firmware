@@ -66,7 +66,9 @@ jobs:
           pio pkg install -e "$PIO_ENV"
           uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
       - name: Build
-        run: CROSSPOINT_RC_HASH=ifp-a2b0d48 pio run -e "$PIO_ENV" -j1
+        # The reader shows this as its version: "ifp-" plus the commit of the fork that was built, so two
+        # builds can be told apart on the device. The CrossPoint base is in the fork's history.
+        run: CROSSPOINT_RC_HASH="ifp-${REF::7}" pio run -e "$PIO_ENV" -j1
       - name: Checksums
         run: sha256sum .pio/build/$PIO_ENV/firmware.bin
       - uses: actions/upload-artifact@v6
