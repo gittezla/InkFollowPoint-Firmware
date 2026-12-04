@@ -4,11 +4,14 @@
 > is being spoken. The fork also leaves out the menu entry for the online update, which would replace it with
 > plain CrossPoint. It is built and tested for the Xteink X4 Pro only.
 >
+> Everything else is CrossPoint, with its full history. What the fork adds is a handful of commits on the
+> branch `inkfollowpoint`: [compare them with the CrossPoint commit they start from](../../compare/a2b0d48b0...inkfollowpoint).
+> Most of it is in `lib/FollowAlong`, `src/activities/reader/FollowMode.cpp` and `EpubReaderActivity.cpp`.
+>
 > What it is for, the downloads and the setup guide are in the [InkFollowPoint](../../../InkFollowPoint)
 > repository; what the fork changes, file by file, is in its
-> [docs/firmware.md](../../../InkFollowPoint/blob/main/docs/firmware.md). The fork is on the branch
-> `inkfollowpoint`. Everything below this note is CrossPoint's own README, unchanged; it is not affiliated
-> with InkFollowPoint.
+> [docs/firmware.md](../../../InkFollowPoint/blob/main/docs/firmware.md). Everything below this note is
+> CrossPoint's own README, unchanged; CrossPoint is not affiliated with InkFollowPoint.
 
 # CrossPoint Reader
 
