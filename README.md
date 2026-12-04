@@ -1,3 +1,15 @@
+> **This is the InkFollowPoint firmware**, a fork of
+> [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) with one addition: follow mode.
+> The reader follows an audiobook that plays on a phone, turns the pages by itself and marks the sentence that
+> is being spoken. The fork also leaves out the menu entry for the online update, which would replace it with
+> plain CrossPoint. It is built and tested for the Xteink X4 Pro only.
+>
+> What it is for, the downloads and the setup guide are in the [InkFollowPoint](../../../InkFollowPoint)
+> repository; what the fork changes, file by file, is in its
+> [docs/firmware.md](../../../InkFollowPoint/blob/main/docs/firmware.md). The fork is on the branch
+> `inkfollowpoint`. Everything below this note is CrossPoint's own README, unchanged; it is not affiliated
+> with InkFollowPoint.
+
 # CrossPoint Reader
 
 [![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)
