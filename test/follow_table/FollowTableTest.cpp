@@ -116,6 +116,70 @@ std::vector<uint8_t> validTable() {
   return bytes;
 }
 
+// A table as large as a long audiobook's, laid out like validTable(): many audio files, each with its own run of
+// sentences eight seconds apart, every sentence with an id of its own.
+std::vector<uint8_t> longTable(const uint16_t trackCount, const uint32_t perTrack) {
+  constexpr uint16_t CHAPTERS = 10;
+  std::string strings;
+  const auto text = [&strings](const std::string& s) {
+    const auto at = static_cast<uint32_t>(strings.size());
+    strings += s;
+    strings.push_back('\0');
+    return at;
+  };
+  const uint32_t title = text("Long Book");
+  std::vector<uint32_t> names(trackCount);
+  for (uint16_t t = 0; t < trackCount; ++t) names[t] = text("audio/" + std::to_string(t) + ".mp3");
+  uint32_t hrefs[CHAPTERS];
+  for (uint16_t c = 0; c < CHAPTERS; ++c) hrefs[c] = text("text/ch" + std::to_string(c) + ".xhtml");
+  const uint32_t total = static_cast<uint32_t>(trackCount) * perTrack;
+  std::vector<uint32_t> ids(total);
+  for (uint32_t s = 0; s < total; ++s) {
+    ids[s] = text("item" + std::to_string(s / perTrack) + "-s" + std::to_string(s % perTrack));
+  }
+
+  const size_t tracksAt = HEADER;
+  const size_t chaptersAt = tracksAt + static_cast<size_t>(trackCount) * TRACK;
+  const size_t sentencesAt = chaptersAt + CHAPTERS * CHAPTER;
+  const size_t stringsAt = sentencesAt + static_cast<size_t>(total) * SENTENCE;
+  std::vector<uint8_t> bytes(stringsAt + strings.size(), 0);
+  memcpy(bytes.data(), "IFP1", 4);
+  put16(bytes, 4, 2);
+  put16(bytes, 6, HEADER);
+  put32(bytes, 8, BOOK_ID);
+  put16(bytes, 12, trackCount);
+  put16(bytes, 14, CHAPTERS);
+  put32(bytes, 16, total);
+  put32(bytes, 20, static_cast<uint32_t>(tracksAt));
+  put32(bytes, 24, static_cast<uint32_t>(chaptersAt));
+  put32(bytes, 28, static_cast<uint32_t>(sentencesAt));
+  put32(bytes, 32, static_cast<uint32_t>(stringsAt));
+  put32(bytes, 36, static_cast<uint32_t>(strings.size()));
+  put32(bytes, 40, title);
+  for (uint16_t t = 0; t < trackCount; ++t) {
+    const size_t track = tracksAt + static_cast<size_t>(t) * TRACK;
+    put16(bytes, track, static_cast<uint16_t>(t + 1));  // the key: 1, 2, 3, ...
+    put32(bytes, track + 4, names[t]);
+    put32(bytes, track + 12, static_cast<uint32_t>(t) * perTrack);
+    put32(bytes, track + 16, perTrack);
+  }
+  for (uint16_t c = 0; c < CHAPTERS; ++c) put32(bytes, chaptersAt + c * CHAPTER + 4, hrefs[c]);
+  for (uint32_t s = 0; s < total; ++s) {
+    const size_t sentence = sentencesAt + static_cast<size_t>(s) * SENTENCE;
+    const uint32_t inTrack = s % perTrack;
+    const uint32_t track = s / perTrack;
+    put32(bytes, sentence, inTrack * 8000);
+    put32(bytes, sentence + 4, inTrack * 8000 + 7000);
+    put32(bytes, sentence + 8, inTrack * 100);
+    put32(bytes, sentence + 12, inTrack * 100 + 90);
+    put16(bytes, sentence + 16, static_cast<uint16_t>(track));
+    put16(bytes, sentence + 18, static_cast<uint16_t>(track % CHAPTERS));
+    put32(bytes, sentence + 20, ids[s]);
+  }
+  memcpy(bytes.data() + stringsAt, strings.data(), strings.size());
+  return bytes;
+}
+
 // The table takes over a malloc'd buffer. It is allocated at the exact size, so the sanitizer sees every read
 // past the end.
 bool parse(TimeTable& table, const std::vector<uint8_t>& bytes) {
@@ -199,6 +263,36 @@ TEST(FollowTimeTable, UnloadedTableAnswersNothing) {
   table.clear();
   EXPECT_FALSE(table.loaded());
   EXPECT_EQ(table.find(TRACK_A, 0), -1);
+}
+
+// A book of 200 hours has some 88,000 sentences in some 700 audio files; its table is a little over 3 MB and stays
+// under the 4 MB the firmware reads. Nothing in the format or the lookup may give way at that size.
+TEST(FollowTimeTable, ReadsATableAsLargeAsTwoHundredHours) {
+  constexpr uint16_t TRACKS = 700;
+  constexpr uint32_t PER_TRACK = 126;
+  const std::vector<uint8_t> bytes = longTable(TRACKS, PER_TRACK);
+  EXPECT_GT(bytes.size(), 3000000u);
+  EXPECT_LT(bytes.size(), follow::MAX_TABLE_BYTES);
+
+  TimeTable table;
+  ASSERT_TRUE(parse(table, bytes));
+  EXPECT_EQ(table.bytes(), bytes.size());
+  EXPECT_EQ(table.sentences(), static_cast<uint32_t>(TRACKS) * PER_TRACK);
+  for (uint16_t t = 0; t < TRACKS; ++t) {
+    const auto key = static_cast<uint16_t>(t + 1);
+    const int first = static_cast<int>(static_cast<uint32_t>(t) * PER_TRACK);
+    ASSERT_EQ(table.find(key, 0), first);
+    ASSERT_EQ(table.find(key, 50 * 8000 + 7500), first + 50);  // in the pause after the 51st sentence
+    ASSERT_EQ(table.find(key, UINT32_MAX), first + static_cast<int>(PER_TRACK) - 1);
+    const TimeTable::Sentence s = table.sentence(first + 50);
+    ASSERT_EQ(s.startMs, 50u * 8000);
+    ASSERT_EQ(s.textStart, 5000u);
+    ASSERT_EQ(s.track, t);
+    ASSERT_EQ(s.chapter, t % 10);
+    ASSERT_EQ(std::string(s.id), "item" + std::to_string(t) + "-s50");
+  }
+  EXPECT_EQ(table.find(0, 0), -1);  // no audio file has this key
+  EXPECT_EQ(table.find(static_cast<uint16_t>(TRACKS + 1), 0), -1);
 }
 
 TEST(FollowTimeTable, AcceptsATableWithoutSentences) {

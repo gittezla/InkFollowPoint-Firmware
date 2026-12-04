@@ -86,6 +86,7 @@ class FollowMode {
   uint16_t batteryAtStart = 0;
   uint16_t batteryAtEnd = 0;
   uint32_t tableBytes = 0;
+  uint32_t tableReadyMs = 0;  // reading it from the book, checking it and finding its chapters
   uint32_t tableSentences = 0;
   uint32_t internalFreeAtStart = 0;
   uint32_t psramFreeAtStart = 0;

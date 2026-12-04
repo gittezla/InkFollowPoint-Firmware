@@ -61,6 +61,7 @@ bool FollowMode::start(const Epub& epub) {
     pendingNote = Note::Failed;
     return false;
   }
+  const uint32_t loadStartMs = millis();
   size_t size = 0;
   if (!epub.getItemSize(follow::TIME_TABLE_PATH, &size) || size > follow::MAX_TABLE_BYTES) {
     LOG_ERR("FLW", "Time table missing or too large (%u bytes)", static_cast<unsigned>(size));
@@ -77,6 +78,7 @@ bool FollowMode::start(const Epub& epub) {
   for (uint16_t c = 0; c < table.chapterCount(); ++c) {
     spineOfChapter[c] = static_cast<int16_t>(epub.resolveHrefToSpineIndex(table.chapterHref(c)));
   }
+  tableReadyMs = millis() - loadStartMs;
   if (!link().start()) {
     table.clear();
     pendingNote = Note::Failed;
@@ -104,8 +106,9 @@ bool FollowMode::start(const Epub& epub) {
   prepareCount = 0;
   preparePages = 0;
   prepareLongestMs = 0;
-  LOG_INF("FLW", "Follow mode on: table %u bytes, %u sentences; RAM free %u internal, %u PSRAM; battery %u%%",
-          static_cast<unsigned>(tableBytes), static_cast<unsigned>(tableSentences),
+  LOG_INF("FLW",
+          "Follow mode on: table %u bytes, %u sentences, ready in %u ms; RAM free %u internal, %u PSRAM; battery %u%%",
+          static_cast<unsigned>(tableBytes), static_cast<unsigned>(tableSentences), static_cast<unsigned>(tableReadyMs),
           static_cast<unsigned>(internalFreeAtStart), static_cast<unsigned>(psramFreeAtStart), batteryAtStart);
   return true;
 }
@@ -151,8 +154,8 @@ void FollowMode::report() {
   const follow::LinkFigures f = link().figures();
   file.printf("InkFollowPoint " CROSSPOINT_VERSION ": follow session of %u min\r\n",
               static_cast<unsigned>((endedAtMs - startedAtMs) / 60000));
-  file.printf("  time table: %u bytes, %u sentences\r\n", static_cast<unsigned>(tableBytes),
-              static_cast<unsigned>(tableSentences));
+  file.printf("  time table: %u bytes, %u sentences, ready in %u ms\r\n", static_cast<unsigned>(tableBytes),
+              static_cast<unsigned>(tableSentences), static_cast<unsigned>(tableReadyMs));
   file.printf("  free memory at start: %u bytes internal, %u bytes PSRAM\r\n", static_cast<unsigned>(internalFreeAtStart),
               static_cast<unsigned>(psramFreeAtStart));
   if (f.heapBefore != 0) {
